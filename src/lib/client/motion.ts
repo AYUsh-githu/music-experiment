@@ -38,3 +38,34 @@ export const revealTransition = (i = 0) => ({
   ease: EASE.out,
   delay: Math.min(i, STAGGER.maxItems - 1) * STAGGER.step,
 });
+
+/* ------------------------------------------------------------------------- *
+ * PHASE 7 ADDITIONS — purely additive; no value above was changed.
+ * These exist for hero/cinematic moments only. Do not use them for ordinary
+ * state changes; those stay on the 120–400 ms scale above.
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Cinematic duration for first-paint hero beats (headline reveal, artwork
+ * settle). 0.6–0.8 s is the spec's hero-only window; anything interactive must
+ * stay ≤ 400 ms so it never feels laggy.
+ */
+export const DUR_CINEMATIC = 0.7;
+
+/**
+ * Overshooting spring for celebratory interactions (favorite burst, badge
+ * unlock). Damping is under-critical on purpose so it visibly overshoots once,
+ * then settles — loud enough to read as delight, short enough (<600 ms) to
+ * never block the next action.
+ */
+export const SPRING_BOUNCY = { type: "spring", stiffness: 520, damping: 22, mass: 0.9 } as const;
+
+/**
+ * Heavier, slower spring for `layoutId` shared-element morphs (card artwork →
+ * full player). Lower stiffness than `snappy` because the travel distance is
+ * large; a fast spring over a long distance reads as a teleport.
+ */
+export const SPRING_MORPH = { type: "spring", stiffness: 260, damping: 30, mass: 1.1 } as const;
+
+/** Bar count for the deterministic pseudo-waveform in the scrubber. */
+export const SCRUB_WAVE_BARS = 48;

@@ -55,6 +55,12 @@ export default function AppProviders({ children }: { children: ReactNode }) {
               flickers on navigation. Decorative only — aria-hidden and
               pointer-events-none throughout. */}
           <AuroraBackdrop />
+          {/* Static film grain (Phase 7): one fixed SVG-noise layer at 3.5%
+              opacity sitting between the aurora (-z-20) and content. It gives
+              the flat dark surfaces a physical texture without a single frame
+              of animation cost. Mounted here for the same reason as the
+              aurora — a route change must not restart it. */}
+          <div aria-hidden="true" className="sonic-grain" />
           {/* Offline affordance (Phase 4 §4.5): one toast per online/offline
               flip. No fetch/playback logic involved. */}
           <OfflineAlerter />

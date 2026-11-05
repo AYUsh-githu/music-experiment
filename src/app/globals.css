@@ -32,6 +32,38 @@
   --color-danger: var(--danger);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+
+  /* ---------------------------------------------------------------- *
+   * PHASE 7 — FLUID TYPE SCALE + SPACING RHYTHM
+   * Every size is a clamp() so the UI interpolates smoothly between a
+   * 360px phone and an ultrawide monitor instead of jumping at three
+   * breakpoints. The middle term is vw-based, so text also respects
+   * the user's zoom (rem floor/ceiling). Use these via the mapped
+   * utility classes below (text-hero, text-display, …).
+   * ---------------------------------------------------------------- */
+  --text-micro: clamp(0.6875rem, 0.66rem + 0.12vw, 0.75rem); /* 11→12: badges, timecodes */
+  --text-caption: clamp(0.75rem, 0.72rem + 0.15vw, 0.8125rem); /* 12→13: meta, captions */
+  --text-body: clamp(0.875rem, 0.85rem + 0.2vw, 0.9375rem); /* 14→15: paragraphs */
+  --text-lead: clamp(1rem, 0.95rem + 0.3vw, 1.125rem); /* 16→18: section intros */
+  --text-title: clamp(1.25rem, 1.1rem + 0.7vw, 1.625rem); /* 20→26: section headings */
+  --text-display: clamp(1.75rem, 1.35rem + 1.8vw, 2.75rem); /* 28→44: page heroes */
+  --text-hero: clamp(2.25rem, 1.4rem + 3.8vw, 4rem); /* 36→64: Home headline only */
+
+  /* 4px-based spacing steps for section rhythm; keeps gutters proportional
+     on phones without changing existing p-*/gap-* usage anywhere. */
+  --spacing-gutter: clamp(1rem, 0.8rem + 1vw, 2rem);
+  --spacing-section: clamp(1.5rem, 1.2rem + 1.5vw, 3rem);
+
+  /* ---------------------------------------------------------------- *
+   * PHASE 7 — ELEVATION SCALE
+   * Static (non-animated) shadow presets. They are never transitioned —
+   * box-shadow animation is banned — they are swapped by state so a card
+   * can *arrive* at a higher elevation without animating the shadow.
+   * ---------------------------------------------------------------- */
+  --shadow-elev-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 1px rgb(0 0 0 / 0.2);
+  --shadow-elev-2: 0 4px 12px -2px rgb(0 0 0 / 0.4), 0 2px 6px -2px rgb(0 0 0 / 0.3);
+  --shadow-elev-3: 0 12px 32px -8px rgb(0 0 0 / 0.55), 0 4px 12px -4px rgb(0 0 0 / 0.4);
+  --shadow-elev-4: 0 24px 64px -16px rgb(0 0 0 / 0.65), 0 8px 24px -8px rgb(0 0 0 / 0.45);
 }
 
 html,
@@ -924,4 +956,212 @@ html[data-scroll-locked="true"] #main {
   border: 0;
   border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
   box-shadow: inset 0 1px 0 0 color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+/* ==========================================================================
+   PHASE 7 — FOUNDATION LAYER
+   Static grain, fluid-type helpers, elevation helpers and the shared
+   capability/spotlight/tilt plumbing used by the new primitives.
+   Everything here is `transform`/`opacity` only, or a static layer.
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- */
+/* Fluid type helpers                                               */
+/* Tailwind v4 maps `--text-*` theme keys to `text-*` utilities, but */
+/* the sizes above also need a matching line-height, so a handful of */
+/* semantic classes are exported for headings that carry copy.       */
+/* ---------------------------------------------------------------- */
+.sonic-type-title {
+  font-size: var(--text-title);
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+.sonic-type-display {
+  font-size: var(--text-display);
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+}
+.sonic-type-hero {
+  font-size: var(--text-hero);
+  line-height: 1.02;
+  letter-spacing: -0.035em;
+}
+.sonic-type-lead {
+  font-size: var(--text-lead);
+  line-height: 1.55;
+}
+
+/* ---------------------------------------------------------------- */
+/* Film grain overlay                                               */
+/* A single fixed SVG-noise layer at ~3.5% opacity. It is static —   */
+/* no animation, no filter, no backdrop-filter — so it costs one     */
+/* composited layer and nothing per frame. It deliberately sits      */
+/* ABOVE the aurora but BELOW content (z-index 0 within a -z-10      */
+/* wrapper) so text never loses contrast.                            */
+/* ---------------------------------------------------------------- */
+.sonic-grain {
+  position: fixed;
+  inset: 0;
+  z-index: -15;
+  pointer-events: none;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 160px 160px;
+  /* Larger tiles are cheaper to paint but read as a repeating pattern;
+     160px is the smallest tile that stays invisible at 1x DPR. */
+}
+
+/* ---------------------------------------------------------------- */
+/* Spotlight border                                                 */
+/* `--spot-x/--spot-y` are written by useSpotlight directly on the   */
+/* node (no React state). The ring is a mask-driven border so only   */
+/* the 1px edge lights up — cheaper than blurring a shadow and it    */
+/* never animates `box-shadow`.                                      */
+/* ---------------------------------------------------------------- */
+.sonic-spotlight {
+  position: relative;
+  isolation: isolate;
+}
+.sonic-spotlight::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-standard) var(--ease-standard);
+  background: radial-gradient(
+    220px circle at var(--spot-x, 50%) var(--spot-y, 0%),
+    var(--spot-color, var(--accent-2)),
+    transparent 65%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+.sonic-spotlight[data-spotlight="on"]::after {
+  opacity: 1;
+}
+
+/* A soft inner wash that follows the same pointer — separate layer so the
+   border and the glow can have different opacities without a second gradient. */
+.sonic-spotlight::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-standard) var(--ease-standard);
+  background: radial-gradient(
+    260px circle at var(--spot-x, 50%) var(--spot-y, 0%),
+    color-mix(in srgb, var(--spot-color, var(--accent-2)) 16%, transparent),
+    transparent 60%
+  );
+}
+.sonic-spotlight[data-spotlight="on"]::before {
+  opacity: 1;
+}
+
+/* ---------------------------------------------------------------- */
+/* Tilt + glare                                                     */
+/* `--tilt-rx/--tilt-ry` (degrees) and `--glare-x/--glare-y` (%) are */
+/* written on the ref by useTilt. The glare layer is a static radial  */
+/* gradient whose transform is a translate — no filter animation.    */
+/* ---------------------------------------------------------------- */
+.sonic-tilt {
+  transform: perspective(900px) rotateX(var(--tilt-rx, 0deg)) rotateY(var(--tilt-ry, 0deg));
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition: transform var(--dur-expressive) var(--ease-standard);
+}
+.sonic-tilt[data-tilting="true"] {
+  /* While the pointer is moving the tilt should track 1:1; the eased
+     transition is only for the settle-back after pointer leave. */
+  transition: transform var(--dur-micro) linear;
+}
+.sonic-tilt-glare {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-standard) var(--ease-standard);
+  background: radial-gradient(
+    circle at var(--glare-x, 50%) var(--glare-y, 50%),
+    rgb(255 255 255 / 0.16),
+    transparent 55%
+  );
+}
+.sonic-tilt[data-tilting="true"] .sonic-tilt-glare {
+  opacity: 1;
+}
+
+/* Capability gate: pointer-tracking affordances are pointless (and can
+   flash) on touch, so they are inert unless the device reports a fine
+   hover-capable pointer. JS already bails out; this is belt-and-braces. */
+@media (hover: none) {
+  .sonic-spotlight::before,
+  .sonic-spotlight::after,
+  .sonic-tilt-glare {
+    display: none;
+  }
+  .sonic-tilt {
+    transform: none;
+  }
+}
+
+/* ---------------------------------------------------------------- */
+/* Split-text headline reveal                                        */
+/* Each token sits in an overflow-hidden mask and rises into place.   */
+/* `translateY` + `opacity` only. The animation is applied by the     */
+/* `.sonic-split[data-armed="true"]` selector so the un-armed (server) */
+/* markup is fully visible — a JS failure must never hide the headline */
+/* ---------------------------------------------------------------- */
+@keyframes sonic-token-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 0.7em, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.sonic-split[data-armed="true"] .sonic-split-token {
+  opacity: 0;
+  animation: sonic-token-rise 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ---------------------------------------------------------------- */
+/* Animated underline (tabs / segmented controls)                   */
+/* A single element translated by `--ul-x` / `--ul-w`. Transform only. */
+/* ---------------------------------------------------------------- */
+.sonic-underline {
+  transform: translate3d(var(--ul-x, 0px), 0, 0);
+  width: var(--ul-w, 0px);
+  transition:
+    transform var(--dur-expressive) var(--ease-standard),
+    width var(--dur-expressive) var(--ease-standard);
+}
+
+/* ---------------------------------------------------------------- */
+/* Grain-free reduced-motion escape hatch: every Phase 7 primitive    */
+/* that loops pauses here. Static styles above are untouched.        */
+/* ---------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .sonic-tilt,
+  .sonic-tilt[data-tilting="true"] {
+    transform: none;
+    transition: none;
+  }
+  .sonic-underline {
+    transition: none;
+  }
 }
