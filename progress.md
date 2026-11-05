@@ -967,3 +967,71 @@ Live regression on :3117 — /, /search, /library, /settings all 200;
 `bytes 0-1023/3062721`, `audio/webm`, 1024 bytes**; hydration mismatches 0;
 non-YOUTUBEJS errors 0. New markup confirmed present in SSR output
 ("Milestones ·", "Surprise me", "Spin for something").
+
+---
+
+## Phase 6 — Glass, Aurora & Living Surfaces (frontend-only)
+
+Second effects pass. Frontend-only again; every frozen path re-verified empty.
+
+### New primitives
+- `src/lib/client/AuroraBackdrop.tsx` — three drifting blurred blobs on a fixed
+  -z-20 layer, plus a cursor spotlight. Spotlight writes `--mx/--my` to a ref'd
+  node via rAF (never React state) so pointer movement triggers ZERO renders
+  anywhere in the tree. Gated on hover + not-reduced-motion. Behind `useMounted`
+  so SSR emits nothing and hydration can't mismatch.
+- `src/components/ui/Reveal.tsx` — IntersectionObserver scroll reveal, 12px rise
+  + fade, one-shot per section. Fails OPEN: the hidden pose is applied by JS
+  (`data-reveal="pending"`), so no-JS / no-observer renders visible content
+  rather than a blank page. Capability decided in the `useState` initialiser,
+  not corrected in an effect (the lint rule is right about that.
+- `src/hooks/useMagnetic.ts` — cursor-pull on the play FAB. Writes `--mag-x/y`
+  custom properties, NOT `transform`, so it composes with the FAB's existing
+  transform instead of overwriting it. Returns a CALLBACK ref, not a RefObject —
+  a RefObject passed to `ref` reads its identity during render, which
+  `react-hooks/refs` flags as render-time ref access.
+- `src/components/ui/AnimatedNumber.tsx` — rAF count-up writing `textContent` on
+  a ref'd span (a state write per frame would re-render on every tick). Starts at
+  the REAL SSR value, not 0, so first paint agrees with the server. aria-hidden
+  twin + sr-only settled value so a screen reader hears one correct number.
+
+### Glass
+`.sonic-glass` / `.sonic-glass-strong` / `.sonic-glass-edge` / `.sonic-glass-card`
+in globals.css: translucent fill + 1px light border + inset top sheen, with
+`backdrop-filter: blur(20px) saturate(1.6)` inside `@supports` and a solid-fill
+fallback in `@supports not`. CONTAINING-BLOCK HAZARD documented in the CSS: a
+`backdrop-filter` element becomes the containing block for fixed descendants, so
+glass went only on fixed ROOTS (MiniPlayer, tab bar) and leaves (settings cards,
+topbar's existing static glass layer) — never on Shell's `<main>` scroller.
+MiniPlayer's `bg-surface/95 backdrop-blur` was near-opaque, so its blur never
+actually showed; it now uses the real treatment.
+
+### Wired
+- AppProviders: `<AuroraBackdrop />` next to `<PageAmbience />` (mounted there,
+  not in Shell, so navigation never remounts the light).
+- Shell: sidebar + mobile tab bar → glass. Topbar's scroll-triggered glass layer
+  upgraded to `.sonic-glass.sonic-glass-edge` (it already had the opacity anim).
+- MiniPlayer: glass + track-change colour wash (`sonic-np-wash`, keyed by
+  `currentTrack.id`). Needed `useArtworkThemeColor` added — it did not import it.
+- TrackCard: magnetic play FAB.
+- HomeView: every shelf + wheel wrapped in `<Reveal>` with a 60ms cascade.
+- DiscoveryWheel + LibraryBadges: `AnimatedNumber` on their live counts.
+- settings: `SettingsCard` → `.sonic-glass-card`.
+
+### Two lint failures I had to fix properly (not suppress)
+1. `react-hooks/refs` — `magnetic.ref` / `magnetic.active` chained in JSX read as
+   render-time ref access. Fixed at source: hook returns a stable `useCallback`
+   ref; call site destructures to plain bindings.
+2. `react-hooks/set-state-in-effect` — Reveal's no-observer fallback called
+   setState in the effect body. Fixed by deciding capability in the `useState`
+   initialiser instead of correcting it after mount.
+
+### Gates
+tsc exit 0 · lint 0/0 · build 5 static routes OK (same pre-existing spawn.ts
+turbopack trace warning only) · frozen diff (api, lib/server, scripts, bin, and
+all 10 frozen client/config files) **empty**.
+
+Live :3119 — /, /search, /library, /settings all 200; trending 14; search 12;
+**proxy Range 0-2047 → 206, `bytes 0-2047/3062721`, `audio/webm`, 2048 bytes**;
+hydration 0; non-YOUTUBEJS errors 0. SSR carries 4 `data-reveal` nodes and the
+glass classes; the aurora is intentionally absent from SSR (mounted gate).

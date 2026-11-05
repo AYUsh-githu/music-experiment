@@ -29,6 +29,7 @@ import TrackCardRow, {
 } from "@/components/home/TrackCardRow";
 import JumpBackIn from "@/components/home/JumpBackIn";
 import DiscoveryWheel from "@/components/home/DiscoveryWheel";
+import Reveal from "@/components/ui/Reveal";
 
 /** Lifecycle of the /api/trending fetch; mirrors the search page's Status union. */
 type TrendingState =
@@ -292,45 +293,61 @@ export default function HomeView() {
 
       <div className="mt-6 flex flex-col gap-8">
         {/* Each shelf owns its own state, so a failure in one never blanks the
-            page — the failed shelf shows its own retry (WS6). */}
-        <TrackCardRow
-          heading="Trending"
-          ariaLabel="Trending tracks"
-          state={trendingRowState}
-          rows={trending.map((track) => ({ track }))}
-          onPlay={handleTrendingPlay}
-          showSkeleton={showTrendingSkeleton}
-          onRetry={() => setRetryKey((k) => k + 1)}
-          // §2.3: Search is the route that lists more of what trending offers.
-          showAllHref="/search"
-          showAllLabel="Search for more"
-        />
+            page — the failed shelf shows its own retry (WS6).
 
-        <TrackCardRow
-          heading="Recently played"
-          ariaLabel="Recently played tracks"
-          state={historyRowState}
-          rows={historyRows}
-          onPlay={handleSinglePlay}
-          // §2.3: the Library history tab is the full-list home for this shelf.
-          showAllHref="/library"
-          showAllLabel="Show all"
-        />
+            Reveal (§ Phase 6): each shelf fades and rises 12px as it scrolls
+            into view, with a small cascade so the second and third sections do
+            not arrive in lockstep. WHY `as="section"` on the first only: these
+            shelves were plain blocks and their heading is an <h3>; wrapping
+            them as sections is semantically right, but TrackCardRow already
+            renders its own heading container, so the wrapper stays a plain div
+            and Reveal only supplies motion. */}
+        <Reveal>
+          <TrackCardRow
+            heading="Trending"
+            ariaLabel="Trending tracks"
+            state={trendingRowState}
+            rows={trending.map((track) => ({ track }))}
+            onPlay={handleTrendingPlay}
+            showSkeleton={showTrendingSkeleton}
+            onRetry={() => setRetryKey((k) => k + 1)}
+            // §2.3: Search is the route that lists more of what trending offers.
+            showAllHref="/search"
+            showAllLabel="Search for more"
+          />
+        </Reveal>
 
-        <JumpBackIn
-          mostRecent={mostRecent}
-          fallbackTrack={heroFallback}
-          onPlay={handleSinglePlay}
-        />
+        <Reveal delay={60}>
+          <TrackCardRow
+            heading="Recently played"
+            ariaLabel="Recently played tracks"
+            state={historyRowState}
+            rows={historyRows}
+            onPlay={handleSinglePlay}
+            // §2.3: the Library history tab is the full-list home for this shelf.
+            showAllHref="/library"
+            showAllLabel="Show all"
+          />
+        </Reveal>
+
+        <Reveal delay={120}>
+          <JumpBackIn
+            mostRecent={mostRecent}
+            fallbackTrack={heroFallback}
+            onPlay={handleSinglePlay}
+          />
+        </Reveal>
 
         {/* Discovery wheel (§ Phase 5). Pool = recent history + trending, both
             already in memory — the wheel adds no fetch. Deduplication happens
             inside the component, and it plays through the same single-track
             bridge path as the history rows, so it needs no new plumbing. */}
-        <DiscoveryWheel
-          tracks={[...history.map((h) => h.track), ...trending]}
-          onPlay={handleSinglePlay}
-        />
+        <Reveal delay={180}>
+          <DiscoveryWheel
+            tracks={[...history.map((h) => h.track), ...trending]}
+            onPlay={handleSinglePlay}
+          />
+        </Reveal>
       </div>
 
       {/* Mobile users don't see the desktop sidebar disclaimer, so repeat it

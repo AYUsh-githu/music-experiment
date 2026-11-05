@@ -134,7 +134,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
         Skip to content
       </a>
       {/* Desktop sidebar */}
-      <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-surface md:flex">
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-surface/80 backdrop-blur-xl md:flex">
         <div className="flex items-center gap-2 px-5 py-5">
           {/* Phase 1.2 brand block: gradient wordmark + a small 5-bar waveform
               mark. The wordmark is the accessible name; the mark is aria-hidden
@@ -200,7 +200,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       {/* Mobile bottom tab bar */}
       <nav
         aria-label="Quick navigation"
-        className="fixed inset-x-0 bottom-0 z-20 flex border-t border-border bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        className="sonic-glass sonic-glass-edge fixed inset-x-0 bottom-0 z-20 flex pb-[env(safe-area-inset-bottom)] md:hidden"
       >
         {NAV.map((n) => {
           const active = isActive(n.href);

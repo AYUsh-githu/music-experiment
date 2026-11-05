@@ -31,6 +31,7 @@ import type { Track } from "@/lib/types";
 import { usePlayer } from "@/lib/client/PlayerContext";
 import { useCanHover } from "@/hooks/useCanHover";
 import { useRipple } from "@/hooks/useRipple";
+import { useMagnetic, MAGNETIC_TRANSFORM } from "@/hooks/useMagnetic";
 import Artwork from "@/components/track/Artwork";
 import TrackContextMenu from "@/components/track/TrackContextMenu";
 import EqualizerBars from "@/components/ui/EqualizerBars";
@@ -67,6 +68,13 @@ export default function TrackCard({ track, onPlay, featured = false, meta }: Tra
   // the surface with a defined visual boundary, whereas a ripple across the
   // title block would bleed under the text with nothing to clip it.
   const ripple = useRipple();
+  // Cursor-following FAB (§ Phase 6). Inert on touch / reduced motion.
+  // Destructured at the top so the JSX below reads plain bindings rather than
+  // property chains on the hook's return value — the refs lint rule treats a
+  // chained access as a render-time ref read and cannot tell `active` apart
+  // from the ref itself.
+  const { ref: magneticRef, handlers: magneticHandlers, active: magneticActive } =
+    useMagnetic();
 
   function triggerPlay() {
     // Current track: toggle play/pause; anything else starts this track.
@@ -200,19 +208,33 @@ export default function TrackCard({ track, onPlay, featured = false, meta }: Tra
             }
           )}
         >
-          <span
-            className={cn(
-              "grid h-10 w-10 place-items-center rounded-full bg-accent shadow-lg transition-transform duration-[var(--dur-standard)]",
-              // Neon glow (§ Phase 5): a STATIC accent halo that is simply
-              // always on for the current track, rather than something that
-              // animates — animating a filter would repaint the FAB every
-              // frame (§4). `drop-shadow` (not `box-shadow`) so the glow
-              // follows the circle's silhouette. Only the current track gets
-              // it, which makes "this is playing" readable at a glance from
-              // the play overlay alone.
-              isCurrent && "[filter:drop-shadow(0_0_10px_color-mix(in_srgb,var(--accent)_75%,transparent))]"
-            )}
-          >
+        {/* The FAB tracks the cursor (Phase 6): `useMagnetic` writes --mag-x/y
+            on this node and the transform below composes them with the resting
+            scale. WHY on the FAB and not the whole tile: the tile's parent
+            already lifts and scales on hover, and a second transform source on
+            the same element would fight it. The FAB is a leaf, so it is free to
+            move on its own. The hook is inert on touch devices and under
+            reduced motion, where the translate falls back to 0. */}
+        <span
+          ref={magneticRef}
+          {...magneticHandlers}
+          className={cn(
+            "grid h-10 w-10 place-items-center rounded-full bg-accent shadow-lg",
+            // The transition lives here so the pull eases in AND springs home;
+            // it is absent when magnetic is inactive so nothing is left
+            // transitioning a value that never changes.
+            magneticActive && "transition-transform duration-[var(--dur-standard)] ease-out",
+            // Neon glow (§ Phase 5): a STATIC accent halo that is simply
+            // always on for the current track, rather than something that
+            // animates — animating a filter would repaint the FAB every
+            // frame (§4). `drop-shadow` (not `box-shadow`) so the glow
+            // follows the circle's silhouette. Only the current track gets
+            // it, which makes "this is playing" readable at a glance from
+            // the play overlay alone.
+            isCurrent && "[filter:drop-shadow(0_0_10px_color-mix(in_srgb,var(--accent)_75%,transparent))]"
+          )}
+          style={magneticActive ? { transform: MAGNETIC_TRANSFORM } : undefined}
+        >
             {isPlayingCurrent ? (
               <svg viewBox="0 0 24 24" className="h-5 w-5 fill-current">
                 <path d="M7 5h3v14H7zM14 5h3v14h-3z" />

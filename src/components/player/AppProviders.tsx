@@ -17,6 +17,7 @@ import { GlobalKeyboardShortcuts } from "@/lib/client/useGlobalKeyboardShortcuts
 import { ArtworkThemeProvider } from "@/lib/client/ArtworkTheme";
 import ArtworkColorSync, { PlayStateSync } from "@/lib/client/ArtworkColorSync";
 import PageAmbience from "@/lib/client/PageAmbience";
+import AuroraBackdrop from "@/lib/client/AuroraBackdrop";
 import { OfflineAlerter } from "@/hooks/useOnlineStatus";
 import MiniPlayer from "./MiniPlayer";
 import QueueDrawer from "./QueueDrawer";
@@ -48,6 +49,12 @@ export default function AppProviders({ children }: { children: ReactNode }) {
           {/* Global page ambience wash (Phase 2 §2.4): fixed decorative layer
               reflecting the now-playing color at ~7% opacity. */}
           <PageAmbience />
+          {/* Living aurora backdrop (Phase 6): three slow-drifting blurred
+              blobs plus a cursor spotlight, fixed at -z-20. Mounted here (not
+              in Shell) so route changes never remount it and the light never
+              flickers on navigation. Decorative only — aria-hidden and
+              pointer-events-none throughout. */}
+          <AuroraBackdrop />
           {/* Offline affordance (Phase 4 §4.5): one toast per online/offline
               flip. No fetch/playback logic involved. */}
           <OfflineAlerter />

@@ -728,3 +728,200 @@ html[data-scroll-locked="true"] #main {
 }
 
 
+
+/* ==========================================================================
+   PHASE 6 — GLASS, AURORA & LIVING SURFACES
+   The app's base --bg is a flat #0b0b10, which made every page read as a solid
+   slab. This block adds (a) a slow drifting aurora behind all content, (b) a
+   real glass treatment for floating surfaces, and (c) the supporting keyframes
+   for the magnetic/counter/reveal effects.
+
+   CONTAINING-BLOCK HAZARD, documented once here because it is the easy way to
+   break this app: `backdrop-filter` (and `filter`, `transform`, `perspective`)
+   makes an element the containing block for any `position: fixed` DESCENDANT.
+   The MiniPlayer root and the drawer root are THEMSELVES fixed, so glass on
+   those is safe; glass must never be added to a SCROLL CONTAINER or to any
+   element that wraps a fixed overlay (Shell's <main>, the drawer panel wrapper).
+   Every glass surface here is a leaf or a fixed root.
+   ========================================================================== */
+
+/* -------------------------------------------------------------------------- */
+/* Aurora — three large pre-blurred radial blobs on one fixed, pointer-events- */
+/* none layer behind all content. Each blob drifts on its own long cycle so the */
+/* composite never visibly repeats. transform-only; the blur is STATIC (§4).   */
+/* Opacity is deliberately tiny: this is atmosphere, not decoration.          */
+/* -------------------------------------------------------------------------- */
+@keyframes sonic-aurora-a {
+  0%,
+  100% {
+    transform: translate3d(-8%, -6%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(6%, 4%, 0) scale(1.15);
+  }
+}
+
+@keyframes sonic-aurora-b {
+  0%,
+  100% {
+    transform: translate3d(5%, 8%, 0) scale(1.1);
+  }
+  50% {
+    transform: translate3d(-7%, -4%, 0) scale(0.95);
+  }
+}
+
+@keyframes sonic-aurora-c {
+  0%,
+  100% {
+    transform: translate3d(0, 3%, 0) scale(0.95);
+  }
+  50% {
+    transform: translate3d(4%, -8%, 0) scale(1.2);
+  }
+}
+
+.sonic-aurora-blob {
+  position: absolute;
+  border-radius: 50%;
+  /* A static blur is what turns three hard circles into soft light. It is
+     never animated, so it costs one composited texture, not per-frame work. */
+  filter: blur(70px);
+  will-change: transform;
+}
+
+.sonic-aurora-a {
+  animation: sonic-aurora-a 34s ease-in-out infinite;
+}
+.sonic-aurora-b {
+  animation: sonic-aurora-b 41s ease-in-out infinite;
+}
+.sonic-aurora-c {
+  animation: sonic-aurora-c 47s ease-in-out infinite;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Glass — the floating-surface treatment (mini player, topbar, drawers, menu  */
+/* panels). WHY explicit values rather than a Tailwind utility: glass needs a */
+/* coordinated trio (translucent fill + 1px light border + inner top sheen)   */
+/* that no single utility expresses, and it must degrade on engines without   */
+/* backdrop-filter.                                                           */
+/* -------------------------------------------------------------------------- */
+.sonic-glass {
+  background-color: color-mix(in srgb, var(--surface) 62%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  /* The top-edge sheen: a 1px inset highlight that reads as the lit lip of a
+     pane of glass. Inset shadows are static paint, never animated. */
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, var(--text) 9%, transparent),
+    inset 0 -1px 0 0 rgb(0 0 0 / 0.35);
+}
+
+/* The frosted layer itself, in a @supports so unsupported engines simply keep
+   the translucent fill above (still legible, just not frosted). */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sonic-glass {
+    backdrop-filter: blur(20px) saturate(1.6);
+    -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  }
+}
+
+/* A denser variant for surfaces that sit directly over busy artwork (the queue
+   panel and the full player), where 62% fill would let too much detail through
+   and hurt text contrast. */
+.sonic-glass-strong {
+  background-color: color-mix(in srgb, var(--surface) 80%, transparent);
+}
+
+/* Card-level glass: a light frosted pane for in-flow content cards (settings
+   sections). Kept much more opaque than the floating surfaces because these
+   carry body text that must stay AA-readable over the aurora. */
+.sonic-glass-card {
+  background-color: color-mix(in srgb, var(--surface) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sonic-glass-card {
+    backdrop-filter: blur(12px) saturate(1.25);
+    -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Scroll reveal — sections rise 12px and fade in as they enter the viewport. */
+/* The STATE approach is used (a class toggled by an observer), not a CSS      */
+/* scroll-driven animation, because scroll timelines are still not available   */
+/* across the browsers this app targets. The starting pose is applied only     */
+/* when JS has claimed the element (data-reveal), so a no-JS or failed-observer */
+/* render shows the content immediately rather than leaving it invisible.     */
+/* -------------------------------------------------------------------------- */
+[data-reveal="pending"] {
+  opacity: 0;
+  transform: translateY(12px);
+}
+
+[data-reveal="shown"] {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--dur-expressive) var(--ease-out),
+    transform var(--dur-expressive) var(--ease-out);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Now-playing strip wash — a one-shot colour flash across the mini player when */
+/* the track changes, tying the player to the artwork that just arrived.       */
+/* -------------------------------------------------------------------------- */
+@keyframes sonic-np-wash {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.sonic-np-wash {
+  animation: sonic-np-wash var(--dur-page) var(--ease-out) forwards;
+  will-change: opacity;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reduced-motion: the aurora freezes in place (it still provides colour and   */
+/* depth — only the drift stops, which is the correct reading of the pref).    */
+/* The reveal still reveals, instantly, via the global duration guard.        */
+/* -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .sonic-aurora-a,
+  .sonic-aurora-b,
+  .sonic-aurora-c {
+    animation: none !important;
+  }
+  .sonic-np-wash {
+    display: none !important;
+  }
+}
+
+/* Without backdrop-filter support the aurora would show THROUGH the floating
+   panels and hurt contrast, so those surfaces fall back to a solid fill. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sonic-glass,
+  .sonic-glass-strong {
+    background-color: var(--surface);
+  }
+  .sonic-glass-card {
+    background-color: var(--surface);
+  }
+}
+
+/* Glass variant for edge-anchored chrome (the mini player, the mobile tab bar)
+   where a full 1px border would draw a visible box around a bar that should
+   read as the bottom edge of the app. It keeps the translucent fill and the
+   top sheen, and paints only the top hairline. */
+.sonic-glass-edge {
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, var(--text) 9%, transparent);
+}

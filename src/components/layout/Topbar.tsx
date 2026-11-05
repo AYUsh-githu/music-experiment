@@ -85,7 +85,7 @@ export default function Topbar({ scrollRef, enterAt = 8, exitAt = 2 }: TopbarPro
         initial={false}
         animate={{ opacity: glassy ? 1 : 0 }}
         transition={{ duration: DUR.quick }}
-        className="pointer-events-none absolute inset-0 border-b border-border bg-surface/80 backdrop-blur"
+        className="sonic-glass sonic-glass-edge pointer-events-none absolute inset-0 rounded-none"
       />
       {/* Hairline gradient that only exists once the bar is over content: it
           resolves the glass against the artwork-tinted pages. Static paint on a

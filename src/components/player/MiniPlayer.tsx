@@ -26,6 +26,7 @@ import ProgressBar from "./ProgressBar";
 import VolumeSlider from "./VolumeSlider";
 import { DUR, EASE, SPRING } from "@/lib/client/motion";
 import { cn } from "@/components/track/cn";
+import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
 import {
   SkipBack,
   SkipForward,
@@ -78,6 +79,10 @@ function repeatLabel(mode: string): string {
 }
 
 export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps) {
+  // The now-playing cover colour, for the track-change wash (Phase 6). Null
+  // until extraction succeeds (and permanently null when the CDN refuses CORS),
+  // which the wash handles by falling back to the brand accent.
+  const artworkColor = useArtworkThemeColor();
   const {
     queue,
     currentTrack,
@@ -147,7 +152,21 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
     {/* Mobile: 52px (Shell's tab bar) + the iOS home-indicator safe-area inset
         (frontend.md §1.4), so the player never sits in the gesture zone.
         Desktop has no tab bar, so bottom-0. */}
-    <div className="fixed inset-x-0 bottom-[calc(52px+env(safe-area-inset-bottom))] z-30 border-t border-border bg-surface/95 backdrop-blur md:bottom-0 md:left-56">
+    <div className="sonic-glass sonic-glass-strong sonic-glass-edge fixed inset-x-0 bottom-[calc(52px+env(safe-area-inset-bottom))] z-30 md:bottom-0 md:left-56">
+      {/* Track-change wash (Phase 6): a one-shot flash of the NEW artwork
+          colour across the strip, keyed per track so it replays on every
+          change. Absolutely positioned and pointer-events-none, so it sits
+          under the content and blocks nothing; the keyframe is opacity-only and
+          the class is `display: none` under reduced motion. Falls back to the
+          accent when the cover colour could not be extracted. */}
+      <span
+        key={currentTrack.id}
+        aria-hidden
+        className="sonic-np-wash pointer-events-none absolute inset-0"
+        style={{
+          background: `linear-gradient(90deg, ${artworkColor ?? "var(--accent)"} 0%, transparent 70%)`,
+        }}
+      />
       {/* THREE bands, not one row sized by its tallest child. The bar used to be
           a single flex row carrying the FULL ProgressBar (44px hit area + time
           labels), which stretched the strip to ~62px and left the 44px artwork

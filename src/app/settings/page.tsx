@@ -183,7 +183,7 @@ function SettingsSection({
 /** The card every section's rows sit in (matches Library's panel treatment). */
 function SettingsCard({ children }: { children: ReactNode }) {
   return (
-    <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
+    <div className="sonic-glass-card divide-y divide-border overflow-hidden rounded-xl">
       {children}
     </div>
   );

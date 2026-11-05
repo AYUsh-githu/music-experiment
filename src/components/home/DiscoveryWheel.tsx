@@ -31,6 +31,7 @@ import type { Track } from "@/lib/types";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { DUR, EASE } from "@/lib/client/motion";
 import { Sparkle } from "@/components/ui/icons";
+import AnimatedNumber from "@/components/ui/AnimatedNumber";
 
 /** Number of decorative wedges around the dial. Purely visual. */
 const WEDGES = 12;
@@ -162,11 +163,15 @@ export default function DiscoveryWheel({ tracks, onPlay }: DiscoveryWheelProps) 
               the user is looking, and it does not compete with playback toasts.
               Only the OUTCOME is spoken ("Playing X"), never the spin. */}
           <p className="text-xs text-muted" aria-live="polite">
-            {spinning
-              ? "Picking a track…"
-              : pool.length === 0
-                ? "Play something first and this will have options."
-                : `${pool.length} tracks in the pool`}
+            {spinning ? (
+              "Picking a track…"
+            ) : pool.length === 0 ? (
+              "Play something first and this will have options."
+            ) : (
+              <>
+                <AnimatedNumber value={pool.length} /> tracks in the pool
+              </>
+            )}
           </p>
         </div>
       </div>

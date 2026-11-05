@@ -37,6 +37,7 @@ import {
 } from "@/lib/client/db";
 import { LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
 import { Trophy } from "@/components/ui/icons";
+import AnimatedNumber from "@/components/ui/AnimatedNumber";
 import { cn } from "@/components/track/cn";
 
 /** Counts the badge rules read. Every field is a plain length. */
@@ -146,7 +147,11 @@ export default function LibraryBadges() {
       {/* The heading carries the tally so the progress is understandable without
           seeing which individual chips are lit. */}
       <h2 id="badges-heading" className="text-xs font-semibold uppercase tracking-wide text-muted">
-        Milestones · {earnedCount}/{BADGES.length}
+        {/* The tally counts up rather than popping in (Phase 6). `aria-live`
+            is deliberately absent: a counter that animates on every library
+            change would interrupt a screen-reader user mid-task. The sr-only
+            twin inside AnimatedNumber carries the settled value. */}
+        Milestones · <AnimatedNumber value={earnedCount} />/<AnimatedNumber value={BADGES.length} />
       </h2>
 
       <ul className="mt-2 flex flex-wrap gap-2">
