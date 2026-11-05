@@ -29,6 +29,7 @@ import TrackCardRow, {
 } from "@/components/home/TrackCardRow";
 import JumpBackIn from "@/components/home/JumpBackIn";
 import DiscoveryWheel from "@/components/home/DiscoveryWheel";
+import HomeHero from "@/components/home/HomeHero";
 import Reveal from "@/components/ui/Reveal";
 
 /** Lifecycle of the /api/trending fetch; mirrors the search page's Status union. */
@@ -288,10 +289,23 @@ export default function HomeView() {
 
   return (
     <>
-      <h1 className="text-3xl font-bold text-text sm:text-4xl">Home</h1>
-      <p className="mt-1 text-sm text-muted">Trending now and where you left off.</p>
+      {/* Phase 7 hero — replaces the plain "Home" <h1>. All data is already in
+          this component's state, so the hero provokes no fetch. It calls the
+          exact same bridge functions the shelves below use. */}
+      {(trending.length > 0 || history.length > 0) && (
+        <HomeHero
+          history={history.map((h) => ({ ...h.track, meta: formatRelativeTime(h.at) }))}
+          trending={trending}
+          onPlayQueue={(i) => requestPlayQueue(trending, i)}
+          onPlaySingle={handleSinglePlay}
+        />
+      )}
 
-      <div className="mt-6 flex flex-col gap-8">
+      {/* Bento on large screens: the two track shelves sit side by side so a
+          1440px-wide column is filled rather than leaving two narrow rows with
+          dead space. Below lg everything stays a single column, so the mobile
+          reading order is untouched. */}
+      <div className="mt-6 flex flex-col gap-8 lg:grid lg:grid-cols-2 lg:gap-x-8">
         {/* Each shelf owns its own state, so a failure in one never blanks the
             page — the failed shelf shows its own retry (WS6).
 

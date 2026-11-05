@@ -11,7 +11,7 @@ import HomeView from "@/components/home/HomeView";
 
 export default function HomePage() {
   return (
-    <section className="mx-auto max-w-5xl">
+    <section className="mx-auto w-full max-w-[1440px]">
       <HomeView />
     </section>
   );
