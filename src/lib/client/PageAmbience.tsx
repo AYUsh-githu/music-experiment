@@ -50,8 +50,13 @@ export default function PageAmbience(): React.ReactNode {
   if (!color && !fading) return null;
 
   const layer = (rgb: string | null, visible: boolean) => (
+    // Keyed by SLOT, not by colour: during a track repeat the same colour is
+    // both the rendered layer and the fading one, and keying by colour made
+    // those two siblings collide (React "two children with the same key",
+    // which can drop or duplicate the layer). The colour lives in `style`, so
+    // a real change still repaints; identity stays per-slot.
     <div
-      key={rgb ?? "none"}
+      key={visible ? "current" : "fading"}
       aria-hidden
       className="pointer-events-none fixed inset-0 -z-10"
       style={{

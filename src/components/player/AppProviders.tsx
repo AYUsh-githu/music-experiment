@@ -10,7 +10,8 @@
  * a persistent now-playing strip sharing one <audio> element.
  */
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { MotionConfig } from "framer-motion";
 import { PlayerProvider } from "@/lib/client/PlayerContext";
 import { GlobalKeyboardShortcuts } from "@/lib/client/useGlobalKeyboardShortcuts";
@@ -24,11 +25,34 @@ import QueueDrawer from "./QueueDrawer";
 import FullPlayer from "./FullPlayer";
 import Toaster from "@/components/ui/Toaster";
 
+/**
+ * Portal target for the shell-level player surfaces, or `document.body` when the
+ * host is not on screen yet.
+ *
+ * WHY a lookup instead of a ref: the host is rendered by Shell, which sits ABOVE
+ * this provider and therefore cannot hand down a ref without a new prop contract.
+ * Both DOM nodes exist before any effect runs (they are rendered in the same
+ * commit), and body keeps the surfaces functional even if the host is missing.
+ */
+function playerPortalHost(): HTMLElement {
+  return document.getElementById("sonic-player-root") ?? document.body;
+}
+
 export default function AppProviders({ children }: { children: ReactNode }) {
   // Whether the queue drawer is open. Owned here so both the MiniPlayer toggle
   // (opens) and the drawer itself (closes) can drive the same piece of state
   // without either component reaching into the other's lifecycle.
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Resolve the portal host ONCE, after mount. It does not exist during SSR, so
+  // the surfaces simply render nothing on the server — they are client-only and
+  // self-hiding anyway, and this keeps hydration identical to the server HTML.
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    // One-shot adoption of an external DOM node (React's documented portal
+    // pattern). setState-in-effect is deliberate here, not a render sync.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setHost(playerPortalHost());
+  }, []);
 
   return (
     // MotionConfig at the provider root (WS0): makes reduced-motion a single
@@ -69,11 +93,27 @@ export default function AppProviders({ children }: { children: ReactNode }) {
               the FullPlayer overlay or queue drawer is open. */}
           <GlobalKeyboardShortcuts />
           {children}
-          <MiniPlayer onOpenQueue={() => setDrawerOpen(true)} drawerOpen={drawerOpen} />
-          <QueueDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
+          {/* Player surfaces are PORTALED into Shell's always-mounted
+              #sonic-player-root, which is a SIBLING of the route subtree rather
+              than a child of it. WHY: these components must outlive a page swap
+              — otherwise a navigation can unmount the mini player and the full
+              player (and, before this, the shared <audio>) mid-song. A portal
+              host that the Shell renders is stable across every navigation, so
+              these surfaces and every ref inside them survive.
+              Rendered only once `host` resolves (post-mount), never during SSR. */}
+          {host &&
+            createPortal(
+              <MiniPlayer onOpenQueue={() => setDrawerOpen(true)} drawerOpen={drawerOpen} />,
+              host
+            )}
+          {host &&
+            createPortal(
+              <QueueDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />,
+              host
+            )}
           {/* Full now-playing view. Self-hides when closed, so it is safe to always
               mount alongside the mini-player and queue drawer. */}
-          <FullPlayer />
+          {host && createPortal(<FullPlayer />, host)}
           {/* Global toast notifications (now-playing, stream/error, source-failover).
               Self-contains its own portal, so mounting it here makes toasts available
               app-wide without any per-page wiring. */}

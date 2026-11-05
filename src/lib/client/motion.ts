@@ -69,3 +69,21 @@ export const SPRING_MORPH = { type: "spring", stiffness: 260, damping: 30, mass:
 
 /** Bar count for the deterministic pseudo-waveform in the scrubber. */
 export const SCRUB_WAVE_BARS = 48;
+
+/**
+ * Transition for a celebratory POP that uses a multi-stop keyframe list.
+ *
+ * WHY this exists instead of just using SPRING_BOUNCY: framer-motion throws
+ * "Only two keyframes currently supported with spring and inertia animations"
+ * for any spring applied to a 3-stop list such as scale [1, 1.3, 1] — it aborts
+ * the whole animation on the commit, which surfaced as an uncaught error on the
+ * favorite toggle. A tween over the same 320 ms reads as an overshoot when the
+ * middle stop is the extreme, and it cannot throw on any engine.
+ */
+export const POP_TWEEN: { duration: number; ease: [number, number, number, number]; times: number[] } = {
+  duration: DUR.standard,
+  // Widened to a mutable tuple: framer-motion's Transition type wants
+  // number[] / a 4-tuple Easing, while DUR and EASE above are readonly consts.
+  ease: [...EASE.out],
+  times: [0, 0.45, 1],
+};

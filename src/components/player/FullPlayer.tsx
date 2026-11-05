@@ -26,7 +26,7 @@ import AmbientNowPlaying from "@/components/ui/AmbientBackdrop";
 import ProgressBar from "./ProgressBar";
 import VolumeSlider from "./VolumeSlider";
 import { useScrollLock } from "./useScrollLock";
-import { DUR, EASE, SPRING, STAGGER } from "@/lib/client/motion";
+import { DUR, EASE, SPRING, POP_TWEEN, STAGGER } from "@/lib/client/motion";
 import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
 import { useCanHover } from "@/hooks/useCanHover";
 import { cn } from "@/components/track/cn";
@@ -741,7 +741,7 @@ export default function FullPlayer() {
                 key={favorite ? "on" : "off"}
                 initial={{ scale: 1 }}
                 animate={{ scale: [1, 1.3, 1] }}
-                transition={SPRING.snappy}
+                transition={POP_TWEEN}
                 aria-hidden
               >
                 <Heart filled={favorite} className="h-5 w-5" />

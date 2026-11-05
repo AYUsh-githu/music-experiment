@@ -9,7 +9,8 @@
  * toggleFavorite calls here keeps the row decoupled from the IndexedDB layer.
  *
  * WS2 polish (F8 / feedback):
- *   - Heart pop on toggle (existing) using the shared SPRING.snappy token.
+ *   - Heart pop on toggle: a 3-stop scale [1, 1.3, 1] driven by POP_TWEEN, not
+ *     a spring — framer-motion refuses springs on >2 keyframes and throws.
  *   - A "like burst": 6 particles that fly outward and fade, driven only by
  *     transform + opacity, capped at DUR.deliberate (400 ms). Under
  *     prefers-reduced-motion the particles are not rendered at all — the heart
@@ -27,7 +28,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import type { Track } from "@/lib/types";
 import { isFavorite, toggleFavorite } from "@/lib/client/db";
 import { usePlayer } from "@/lib/client/PlayerContext";
-import { DUR, SPRING } from "@/lib/client/motion";
+import { DUR, POP_TWEEN } from "@/lib/client/motion";
 import { useCanHover } from "@/hooks/useCanHover";
 import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
 import { cn } from "@/components/track/cn";
@@ -193,7 +194,7 @@ export default function FavoriteButton({ track }: { track: Track }) {
         key={isFav ? "fav" : "not"}
         initial={{ scale: 1 }}
         animate={{ scale: [1, 1.3, 1] }}
-        transition={SPRING.snappy}
+        transition={POP_TWEEN}
         style={isFav && heartColor ? { color: heartColor } : undefined}
         className={isFav ? "[filter:drop-shadow(0_0_6px_var(--accent-2))]" : undefined}
       >

@@ -229,6 +229,13 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           );
         })}
       </nav>
+
+      {/* Player host — the mount point for the shell-level surfaces (shared
+          <audio>, mini player, queue, full player). It sits OUTSIDE the route
+          subtree: `children` (the page) is swapped on navigation, while these
+          portals stay attached to an element that never unmounts with a page.
+          AppProviders portals into it; it renders nothing itself. */}
+      <div id="sonic-player-root" />
     </div>
   );
 }
