@@ -30,6 +30,9 @@ import TrackCardRow, {
 import JumpBackIn from "@/components/home/JumpBackIn";
 import DiscoveryWheel from "@/components/home/DiscoveryWheel";
 import HomeHero from "@/components/home/HomeHero";
+// First-run onboarding band (Workstream B). Presentation only — see its gate
+// in the render below and the doc block on the component itself.
+import FirstRunHero from "@/components/home/FirstRunHero";
 import Reveal from "@/components/ui/Reveal";
 
 /** Lifecycle of the /api/trending fetch; mirrors the search page's Status union. */
@@ -292,15 +295,29 @@ export default function HomeView() {
       {/* Phase 7 hero — replaces the plain "Home" <h1>. All data is already in
           this component's state, so the hero provokes no fetch. It calls the
           exact same bridge functions the shelves below use. */}
-      {(trending.length > 0 || history.length > 0) && (
-        <HomeHero
-          history={history.map((h) => ({ ...h.track, meta: formatRelativeTime(h.at) }))}
+      {/* First run (never played anything): the carousel has nothing personal to
+          feature yet, so it would open on a generic chart slide with no context.
+          The onboarding band answers "where do I start" instead. It is
+          presentation-only and adds no data path: "Surprise me" picks from the
+          `trending` array already in state and plays it through handleSinglePlay
+          (→ requestPlay), exactly like JumpBackIn. Gated on an EMPTY history, not
+          on the trending count, so it disappears for good after the first play. */}
+      {history.length === 0 ? (
+        <FirstRunHero
           trending={trending}
-          onPlayQueue={(i) => requestPlayQueue(trending, i)}
           onPlaySingle={handleSinglePlay}
+          loading={trendingState.phase === "loading"}
         />
+      ) : (
+        (trending.length > 0 || history.length > 0) && (
+          <HomeHero
+            history={history.map((h) => ({ ...h.track, meta: formatRelativeTime(h.at) }))}
+            trending={trending}
+            onPlayQueue={(i) => requestPlayQueue(trending, i)}
+            onPlaySingle={handleSinglePlay}
+          />
+        )
       )}
-
       {/* Bento on large screens: the two track shelves sit side by side so a
           1440px-wide column is filled rather than leaving two narrow rows with
           dead space. Below lg everything stays a single column, so the mobile

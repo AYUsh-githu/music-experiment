@@ -51,6 +51,7 @@ import { requestPlay, requestPlayQueue } from "@/lib/client/playerBridge";
 import Highlight from "@/components/ui/Highlight";
 import { Search as SearchIcon, X } from "@/components/ui/icons";
 import EqualizerBars from "@/components/ui/EqualizerBars";
+import SearchRouteHero from "@/components/search/SearchRouteHero";
 import { STAGGER } from "@/lib/client/motion";
 import { cn } from "@/components/track/cn";
 
@@ -508,13 +509,10 @@ export default function SearchPage() {
 
   return (
     <section className="mx-auto max-w-5xl">
-      {/* Page header. The h1 scale is shared with Library and Settings
-          (text-3xl/sm:text-4xl, as on Home) so the three content routes open at
-          the same visual weight instead of Home being one step larger. */}
-      <h1 className="text-3xl font-bold tracking-tight text-text sm:text-4xl">Search</h1>
-      <p className="mt-1 text-sm text-muted">
-        Find a track by song, artist or album.
-      </p>
+      {/* Phase 7 route hero: animated example + mood tiles. Presentation only —
+          a tile calls the SAME runSearch the recent-search chips use, so the
+          debounce/abort/generation guards below are unchanged. */}
+      <SearchRouteHero hasQuery={query.length > 0} onPick={runSearch} />
 
       {/* ---------- §4.2 hero-style search field ---------- */}
       <form

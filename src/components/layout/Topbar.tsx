@@ -20,9 +20,10 @@
  */
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
+import { motion, useMotionValue, useSpring, useTransform } from "framer-motion";
 import { usePathname } from "next/navigation";
 import { DUR } from "@/lib/client/motion";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 // Phase 1.1: the settings entry gets a real SVG icon instead of an emoji.
 import { Settings as SettingsIcon } from "@/components/ui/icons";
 import { cn } from "@/components/track/cn";
@@ -50,22 +51,57 @@ export default function Topbar({ scrollRef, enterAt = 8, exitAt = 2 }: TopbarPro
   const path = usePathname();
   const [glassy, setGlassy] = useState(false);
 
+  /* ------------------------- scroll progress hairline ------------------------
+   * WHY a MotionValue instead of React state: the bar writes this on every
+   * scroll frame. State would re-render the header (and its icons) 60x/second;
+   * a MotionValue drives `transform: scaleX()` straight from the compositor.
+   * `progress` is mirrored into a ref-free local only inside the (rarely
+   * re-created) scroll effect below.
+   */
+  const reduced = usePrefersReducedMotion();
+  const progress = useMotionValue(0);
+  const smoothProgress = useSpring(progress, {
+    stiffness: 240,
+    damping: 34,
+    restDelta: 0.001,
+  });
+  const progressScale = useTransform(reduced ? progress : smoothProgress, (v) =>
+    // Clamp: a bounce/overscroll can briefly report >1 or <0.
+    Math.min(1, Math.max(0, v)),
+  );
+
   useEffect(() => {
     const el = scrollRef.current;
-    // The container is Shell's <main>, which mounts in the same commit as this
-    // header, so a null ref here means the shell is not up yet — nothing to
-    // observe. The effect re-runs when the ref identity changes.
     if (!el) return;
+
     const onScroll = () => {
       const y = el.scrollTop;
       // Hysteresis: only flip when the opposite threshold is crossed.
       setGlassy((prev) => (prev ? y > exitAt : y >= enterAt));
+
+      // Fraction of the *scrollable* distance, not the total height: a page
+      // shorter than its viewport has max = 0 and therefore reads as complete
+      // rather than dividing by zero.
+      const max = el.scrollHeight - el.clientHeight;
+      progress.set(max > 0 ? y / max : 0);
     };
-    // Sync once on attach so a restored scroll position paints the glass.
+
+    // Sync once on attach so a restored scroll position paints both the glass
+    // and the hairline before the first user scroll.
     onScroll();
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
-  }, [scrollRef, enterAt, exitAt]);
+  }, [scrollRef, enterAt, exitAt, progress]);
+
+  // Reset the hairline when the route changes: the new page starts at (or near)
+  // the top, and a leftover 100% bar would be a lie. Reading scrollTop here is
+  // fine — the effect runs after commit, when the new route is in the DOM.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    progress.set(max > 0 ? el.scrollTop / max : 0);
+  }, [path, scrollRef, progress]);
 
   // Longest-prefix match (same rule as RouteTitle) so a nested route still shows
   // its section name rather than the bare brand.
@@ -73,6 +109,13 @@ export default function Topbar({ scrollRef, enterAt = 8, exitAt = 2 }: TopbarPro
     .filter((k) => (k === "/" ? path === "/" : path.startsWith(k)))
     .sort((a, b) => b.length - a.length)[0];
   const title = key ? DOC_TITLES[key] : "Sonic";
+
+  // Names that get a matching large title inside the page body. Those pages own
+  // the <h1>, so the bar announces its title only once it is glassy (i.e. the
+  // page's own title has scrolled under it). Any other route has no in-page
+  // title, so the bar is the only place it appears.
+  const collidesWithPageTitle = key === "/" || key === "/search";
+  const showTitleText = !collidesWithPageTitle || glassy;
 
   return (
     <header className="sticky top-0 z-20 h-12 shrink-0">
@@ -99,8 +142,29 @@ export default function Topbar({ scrollRef, enterAt = 8, exitAt = 2 }: TopbarPro
           { "opacity-100": glassy, "opacity-0": !glassy },
         )}
       />
+      {/* Scroll-progress hairline (Phase 7). Sits on the bar's bottom edge and
+          reports how far through the *real* scroll container you are. Only
+          `transform: scaleX` is animated, so this costs one compositor layer.
+          It fades in with the glass so it never floats over a transparent bar. */}
+      <motion.span
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-px origin-left bg-gradient-to-r from-accent to-accent-2"
+        style={{ scaleX: progressScale, opacity: glassy ? 1 : 0 }}
+      />
       <div className="relative flex h-full items-center gap-3 px-4">
-        <span className="truncate text-sm font-semibold tracking-tight text-text">{title}</span>
+        {/* Title hand-off: on Home the in-page hero <h1> carries the name, so
+            fading the bar's copy in exactly when the glass arrives reads as one
+            title collapsing into the header. The span is always present (width
+            does not jump) and only its opacity animates. */}
+        <motion.span
+          initial={false}
+          animate={{ opacity: showTitleText ? 1 : 0 }}
+          transition={{ duration: DUR.quick, ease: "linear" }}
+          aria-hidden={collidesWithPageTitle ? true : undefined}
+          className="truncate text-sm font-semibold tracking-tight text-text"
+        >
+          {title}
+        </motion.span>
         {/* Settings icon-button, pushed to the trailing edge. Same route as the
             sidebar/tab nav entry; hidden on md+ where the sidebar already shows
             a labeled Settings link (avoids duplicate affordances on desktop).

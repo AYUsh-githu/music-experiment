@@ -346,6 +346,18 @@ export function Check(props: IconProps) {
 
 /* ---------------- Discovery & milestones ---------------- */
 
+/** ArrowRight — a forward arrow on the same 24px grid at the same 1.8 stroke
+ *  weight. Used on "go somewhere" CTAs, where a bare chevron reads as a
+ *  carousel control rather than as navigation. Additive: no existing glyph,
+ *  path or prop contract was modified to add it. */
+export function ArrowRight(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4.5 12h15M13.5 6l6 6-6 6" />
+    </Svg>
+  );
+}
+
 /** Sparkle — a four-point star. Used for the discovery wheel and for the
  *  "new" affordance. Drawn on the same 24px grid as the rest of the set. */
 export function Sparkle(props: IconProps) {
