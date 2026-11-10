@@ -20,10 +20,9 @@
  */
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { motion, useMotionValue, useSpring, useTransform } from "framer-motion";
+import { motion, useMotionValue, useTransform } from "framer-motion";
 import { usePathname } from "next/navigation";
 import { DUR } from "@/lib/client/motion";
-import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 // Phase 1.1: the settings entry gets a real SVG icon instead of an emoji.
 import { Settings as SettingsIcon } from "@/components/ui/icons";
 import { cn } from "@/components/track/cn";
@@ -52,20 +51,17 @@ export default function Topbar({ scrollRef, enterAt = 8, exitAt = 2 }: TopbarPro
   const [glassy, setGlassy] = useState(false);
 
   /* ------------------------- scroll progress hairline ------------------------
-   * WHY a MotionValue instead of React state: the bar writes this on every
-   * scroll frame. State would re-render the header (and its icons) 60x/second;
-   * a MotionValue drives `transform: scaleX()` straight from the compositor.
-   * `progress` is mirrored into a ref-free local only inside the (rarely
-   * re-created) scroll effect below.
+   * WHY a plain MotionValue (no spring) driving `scaleX`: the hairline must
+   * report `scrollTop / (scrollHeight - clientHeight)` EXACTLY. It was previously
+   * wrapped in `useSpring`, which lags behind on a scroll, overshoots on a flick
+   * and — worst — interpolates from its initial 0, so a page restored mid-scroll
+   * showed a nearly-empty bar while the position was already past halfway. A
+   * linear MotionValue transformed straight to scaleX is the honest read-out and
+   * still costs nothing: it writes `transform` from the scroll handler, never
+   * through React state, so the header never re-renders on scroll.
    */
-  const reduced = usePrefersReducedMotion();
   const progress = useMotionValue(0);
-  const smoothProgress = useSpring(progress, {
-    stiffness: 240,
-    damping: 34,
-    restDelta: 0.001,
-  });
-  const progressScale = useTransform(reduced ? progress : smoothProgress, (v) =>
+  const progressScale = useTransform(progress, (v) =>
     // Clamp: a bounce/overscroll can briefly report >1 or <0.
     Math.min(1, Math.max(0, v)),
   );
@@ -74,7 +70,11 @@ export default function Topbar({ scrollRef, enterAt = 8, exitAt = 2 }: TopbarPro
     const el = scrollRef.current;
     if (!el) return;
 
-    const onScroll = () => {
+    // rAF-throttled: many scroll events can fire per frame (trackpad), and each
+    // one would otherwise recompute + write a layout read. One read per frame.
+    let frame = 0;
+    const write = () => {
+      frame = 0;
       const y = el.scrollTop;
       // Hysteresis: only flip when the opposite threshold is crossed.
       setGlassy((prev) => (prev ? y > exitAt : y >= enterAt));
@@ -83,14 +83,29 @@ export default function Topbar({ scrollRef, enterAt = 8, exitAt = 2 }: TopbarPro
       // shorter than its viewport has max = 0 and therefore reads as complete
       // rather than dividing by zero.
       const max = el.scrollHeight - el.clientHeight;
-      progress.set(max > 0 ? y / max : 0);
+      progress.set(max > 0 ? Math.min(1, Math.max(0, y / max)) : 0);
+    };
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(write);
     };
 
     // Sync once on attach so a restored scroll position paints both the glass
     // and the hairline before the first user scroll.
-    onScroll();
+    write();
     el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
+    // Content height changes without a scroll event (images/fonts arriving,
+    // a shelf resolving) would otherwise leave the fraction stale.
+    const ro =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => onScroll());
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      ro?.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
   }, [scrollRef, enterAt, exitAt, progress]);
 
   // Reset the hairline when the route changes: the new page starts at (or near)
@@ -149,7 +164,11 @@ export default function Topbar({ scrollRef, enterAt = 8, exitAt = 2 }: TopbarPro
       <motion.span
         aria-hidden
         className="pointer-events-none absolute inset-x-0 bottom-0 h-px origin-left bg-gradient-to-r from-accent to-accent-2"
-        style={{ scaleX: progressScale, opacity: glassy ? 1 : 0 }}
+        // The hairline is a read-out, not chrome: it is visible as soon as the
+        // bar is over content, independent of the glass layer's own fade.
+        style={{ scaleX: progressScale }}
+        animate={{ opacity: glassy ? 1 : 0 }}
+        transition={{ duration: DUR.quick }}
       />
       <div className="relative flex h-full items-center gap-3 px-4">
         {/* Title hand-off: on Home the in-page hero <h1> carries the name, so

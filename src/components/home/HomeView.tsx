@@ -321,8 +321,28 @@ export default function HomeView() {
       {/* Bento on large screens: the two track shelves sit side by side so a
           1440px-wide column is filled rather than leaving two narrow rows with
           dead space. Below lg everything stays a single column, so the mobile
-          reading order is untouched. */}
-      <div className="mt-6 flex flex-col gap-8 lg:grid lg:grid-cols-2 lg:gap-x-8">
+          reading order is untouched.
+
+          WHY the bento is a CONTAINER QUERY and not an `lg:` media query: the
+          columns that matter here are the width of THIS box, not of the
+          viewport. Shell's #main is only ~544px wide at a 768px viewport (the
+          sidebar takes the rest), so a viewport breakpoint would split two
+          ~250px columns at a moment when each column can no longer fit even one
+          128px card plus its gutter — the exact "shelves collide" symptom. The
+          `@container` names this box and the children query it instead.
+
+          `min-w-0` on the grid children is load-bearing: a grid item's default
+          `min-width: auto` refuses to shrink below its content's intrinsic
+          width, so the overflow-x scroller inside would size the column to the
+          full stack of cards and blow the grid out of the page.
+
+          WHY the wrapper and the grid are TWO elements: a container query can
+          never style the element that establishes the container. With
+          `@container` and `@2xl:grid` on the same div the rules compiled but
+          matched nothing — the box stayed `display: flex` at every width. The
+          outer div is the query context; the inner div is what responds. */}
+      <div className="@container mt-6 min-w-0">
+        <div className="flex min-w-0 flex-col gap-8 @2xl:grid @2xl:grid-cols-2 @2xl:gap-x-8">
         {/* Each shelf owns its own state, so a failure in one never blanks the
             page — the failed shelf shows its own retry (WS6).
 
@@ -379,6 +399,7 @@ export default function HomeView() {
             onPlay={handleSinglePlay}
           />
         </Reveal>
+        </div>
       </div>
 
       {/* Mobile users don't see the desktop sidebar disclaimer, so repeat it

@@ -334,7 +334,11 @@ export default function ProgressBar({
         }
         onKeyDown={handleKeyDown}
         className={cn(
-          "relative h-11 flex-1 touch-none select-none outline-none",
+          // A6: `min-w-0`. This is a `flex-1` child of a max-w-sm row, and a
+          // flex item still defaults to `min-width: auto` — it refuses to
+          // shrink below the thumb's box, so the row measured 350px inside a
+          // 344px column and gave the section 6px of horizontal overflow.
+          "relative h-11 min-w-0 flex-1 touch-none select-none outline-none",
           { "cursor-pointer": !disabled, "cursor-default opacity-60": disabled },
           { "ring-2 ring-accent ring-offset-2 ring-offset-bg": focusVisible }
         )}
@@ -385,6 +389,11 @@ export default function ProgressBar({
             pointer-events-none so the slider element captures the drag above it.
             COMPACT hides it (a 4px rail with a knob reads as a defect, and the
             bar is a secondary affordance there). */}
+        {/* A6/R2: the thumb is inset by its own half-width so its centre can
+            travel 0%..100% of the rail and never hang past either end — at 100%
+            it used to overhang the column by 6px and give a narrow layout a
+            horizontal scrollbar. Inset is a static style, so scrubbing still
+            costs only the existing transform. */}
         {!compact && (
           <div
             aria-hidden
@@ -394,7 +403,13 @@ export default function ProgressBar({
               shakeKey > 0 && "sonic-shake"
             )}
             style={{
-              left: `${fillRatio * 100}%`,
+              // A6: the thumb sits inside a 12px-inset sub-box instead of
+              // straddling the bar's edges. Its CENTRE still travels 0%..100%,
+              // but the disc itself now stays inside the bar — at fill 100% it
+              // used to hang 6px past the rail and give a narrow column a
+              // horizontal scrollbar. The inset rides on the (static) `left`
+              // calc, so scrubbing still costs only the existing transform.
+              left: `calc(6px + (100% - 12px) * ${fillRatio})`,
               background: artworkColor ?? "var(--accent)",
               transform: `translate(-50%, -50%) scale(${thumbBig ? 1.25 : 1})`,
               transition: `transform ${DUR.instant * 1000}ms cubic-bezier(0.22, 1, 0.36, 1)`,

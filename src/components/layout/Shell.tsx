@@ -44,6 +44,7 @@ import { Home, Search as SearchIcon, Library, Settings } from "@/components/ui/i
 import Topbar from "./Topbar";
 import RouteTitle from "./RouteTitle";
 import WordmarkEasterEgg from "./WordmarkEasterEgg";
+import { cn } from "@/components/track/cn";
 
 // Icons are components now, not emoji strings — so NAV stores the component and
 // the render site mounts it. Type kept loose (a ComponentType union would work
@@ -184,11 +185,21 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       {/* Main column */}
       <div className="flex h-full min-w-0 flex-1 flex-col">
         <Topbar scrollRef={mainRef} />
+        {/* Bottom padding must equal the REAL player height (A7): a hard-coded
+            8rem was shorter than the bar, so the last shelf/row sat underneath
+            it. `--player-h` is published by AppProviders from a ResizeObserver
+            on the bar (0px when no track is loaded or while the full player is
+            open), and the mobile tab bar's 52px + safe-area inset is added on
+            its own. The `1.5rem` is breathing room, not clearance. */}
         <main
           id="main"
           ref={mainRef}
           tabIndex={-1}
-          className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 [padding-bottom:calc(6rem+env(safe-area-inset-bottom))] md:[padding-bottom:8rem]"
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto px-4 pt-4",
+            "[padding-bottom:calc(1.5rem+52px+env(safe-area-inset-bottom)+var(--player-h,0px))]",
+            "md:[padding-bottom:calc(1.5rem+var(--player-h,0px))]",
+          )}
         >
           {children}
         </main>
@@ -234,8 +245,20 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           <audio>, mini player, queue, full player). It sits OUTSIDE the route
           subtree: `children` (the page) is swapped on navigation, while these
           portals stay attached to an element that never unmounts with a page.
-          AppProviders portals into it; it renders nothing itself. */}
-      <div id="sonic-player-root" />
+          AppProviders portals into it; it renders nothing itself.
+
+          WHY `fixed inset-0 pointer-events-none`: this host is a child of the
+          Shell's flex row, so ANY in-flow child inside it becomes a flex item
+          that steals width from the main column. A single mis-classed portal
+          root (FullPlayer used to carry a stray `relative`) squeezed the entire
+          page to 544px. Pinning the host to a zero-cost fixed box means it can
+          never take layout space again, whatever a child's position resolves to.
+          The children re-enable the pointer themselves (`pointer-events-auto`),
+          so the empty overlay box never swallows clicks meant for the page. */}
+      <div
+        id="sonic-player-root"
+        className="pointer-events-none fixed inset-0 z-40 empty:hidden"
+      />
     </div>
   );
 }

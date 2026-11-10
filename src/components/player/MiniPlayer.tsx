@@ -24,7 +24,7 @@ import Artwork from "@/components/track/Artwork";
 import Marquee from "@/components/ui/Marquee";
 import ProgressBar from "./ProgressBar";
 import VolumeSlider from "./VolumeSlider";
-import { DUR, EASE, SPRING } from "@/lib/client/motion";
+import { DUR, EASE } from "@/lib/client/motion";
 import { cn } from "@/components/track/cn";
 import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
 import {
@@ -151,8 +151,27 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
     <MotionConfig reducedMotion="user">
     {/* Mobile: 52px (Shell's tab bar) + the iOS home-indicator safe-area inset
         (frontend.md §1.4), so the player never sits in the gesture zone.
-        Desktop has no tab bar, so bottom-0. */}
-    <div className="sonic-glass sonic-glass-strong sonic-glass-edge fixed inset-x-0 bottom-[calc(52px+env(safe-area-inset-bottom))] z-30 md:bottom-0 md:left-56">
+        Desktop has no tab bar, so bottom-0.
+
+        HIDDEN WHILE NOW-PLAYING IS OPEN: the FullPlayer is a full-viewport
+        overlay whose open/close morph starts from this bar's artwork, but the
+        bar sat UNDER the overlay and stayed visible/clipped at its edge. It is
+        driven by `nowPlayingOpen` (not a CSS-only rule) so it also leaves the
+        a11y tree and the tab order while the overlay owns the screen.
+        `pointer-events-auto` re-enables the pointer inside #sonic-player-root. */}
+    <div
+      className={cn(
+        "sonic-glass sonic-glass-strong sonic-glass-edge pointer-events-auto fixed inset-x-0 z-30 md:bottom-0 md:left-56",
+        // The bar's own height is published as --player-h by AppProviders, so
+        // the offset to sit clear of the mobile tab bar is the only unknown here.
+        "bottom-[calc(52px+env(safe-area-inset-bottom))]",
+        // `hidden` (not opacity) so a clipped sliver can never show through.
+        nowPlayingOpen && "hidden",
+      )}
+      // Reported height comes from this element's measured box; a fixed band
+      // keeps track changes from resizing it (no layout shift).
+      data-sonic-mini
+    >
       {/* Track-change wash (Phase 6): a one-shot flash of the NEW artwork
           colour across the strip, keyed per track so it replays on every
           change. Absolutely positioned and pointer-events-none, so it sits
@@ -167,40 +186,39 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
           background: `linear-gradient(90deg, ${artworkColor ?? "var(--accent)"} 0%, transparent 70%)`,
         }}
       />
-      {/* THREE bands, not one row sized by its tallest child. The bar used to be
-          a single flex row carrying the FULL ProgressBar (44px hit area + time
-          labels), which stretched the strip to ~62px and left the 44px artwork
-          floating in dead space. Now:
-            - band 1: art + title/artist, vertically centred;
-            - band 2: the transport row (and the volume rail beside the title);
-            - band 3: ONE slim seek line across the bar's full width, which is a
-              better drag target than a 320px-locked rail and keeps the shared
-              <audio> exposing only one labelled seek slider.
-          Every interactive target stays >=44px tall. */}
-      <div className="mx-auto flex max-w-5xl items-center gap-3 px-3 pt-1 md:pl-6">
-        {/* Artwork — shares `layoutId` with FullPlayer's hero art (Wave 2), so
-            opening now-playing MORPHS this small tile up to hero size with a
-            spring, and closing morphs it back down. The shared Artwork component
-            gives the gradient-with-initials placeholder on missing/broken art. */}
-        <motion.div layoutId="sonic-np-art" transition={SPRING.soft} className="relative shrink-0">
+      {/* THREE ZONES in a FIXED 72px band (mobile) / 80px (md+).
+          WHY a fixed height: the previous bar was a stack of flex rows whose
+          height was the SUM of its tallest children, so it grew to ~460px and
+          covered the page. A declared height makes the bar's footprint a
+          constant the rest of the layout can rely on (`--player-h`), and makes
+          "the art is 44px in a 44px slot" true by construction:
+            - left:   44px art + title/artist (min-w-0 so it can actually shrink)
+            - center: transport controls, vertically centred
+            - right:  volume (md+), queue, expand
+          The seek line is an absolutely positioned 1px rail on the TOP edge, so
+          it adds zero height and cannot push the zone height around. */}
+      <div className="mx-auto flex h-[72px] max-w-5xl items-center gap-2 px-2 md:h-20 md:gap-3 md:pl-6">
+        {/* -------- left: artwork + metadata -------- */}
+        {/* No shared `layoutId` here any more. The mini→full artwork morph was
+            the cause of A2: framer's layout projection kept a stale, mis-scaled
+            target box and rendered this 44px tile at 480×360. A morph that
+            intermittently breaks the layout is worse than no morph, so the
+            surfaces cross-fade independently (FullPlayer's entrance) instead. */}
+        <div className="relative shrink-0">
           <Artwork track={currentTrack} size="h-11 w-11 rounded-md" eager />
-        </motion.div>
+        </div>
 
-        {/* Title + artist */}
+        {/* Title + artist. `min-w-0` is load-bearing: without it a long title's
+            intrinsic width wins and pushes the transport row off the bar. */}
         <div className="min-w-0 flex-1">
-          <div className="flex max-w-full items-center gap-1.5">
-            {/* Long titles scroll in a marquee (Wave 2) when they overflow the
-                mini bar; short titles render static. The marquee measures its
-                own container overflow, so no external width plumbing needed.
-                The marquee keeps the full title in an sr-only copy plus a
-                `title` tooltip, so a truncated title is never unreachable. */}
+          <div className="flex min-w-0 items-center gap-1.5">
+            {/* Long titles scroll in a marquee when they overflow; short titles
+                render static. The marquee measures its own container, so no
+                width plumbing is needed here. */}
             <Marquee
               text={currentTrack.title}
               className="min-w-0 flex-1 text-sm font-medium text-text"
             />
-            <span className="sr-only" title={currentTrack.title}>
-              {currentTrack.title}
-            </span>
             {isPreview && (
               <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold lowercase leading-none text-muted">
                 Preview&nbsp;(30s)
@@ -212,46 +230,10 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
           </p>
         </div>
 
-        {/* Volume rail: the mute toggle is visible at ALL sizes (spec F10); the
-            slider stays md+ only (mobile uses hardware volume). It lives outside
-            the transport row so the two bands size independently. */}
-        <div className="flex shrink-0 items-center gap-1 md:w-28">
-          <button
-            type="button"
-            onClick={toggleMute}
-            aria-label={isMuted ? "Unmute" : "Mute"}
-            aria-pressed={isMuted}
-            className={cn(
-              "grid h-11 w-11 shrink-0 place-items-center rounded-full",
-              "transition-[color,transform] active:scale-[0.96] hover:bg-surface-2",
-              isMuted ? "text-accent" : "text-muted hover:text-text"
-            )}
-          >
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.span
-                key={isMuted ? "muted" : "unmuted"}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: DUR.instant, ease: EASE.out }}
-                className="grid place-items-center"
-              >
-                <VolumeIcon muted={isMuted} volume={volume} />
-              </motion.span>
-            </AnimatePresence>
-          </button>
-          <VolumeSlider
-            volume={isMuted ? 0 : volume}
-            onChange={setVolume}
-            className="hidden md:flex"
-          />
-        </div>
-      </div>
-
-      {/* Transport band — every target is >=44px (h-11) for touch; the row is
-          shrink-0 and lets the overflow menu absorb narrow widths rather than
-          scrolling horizontally. */}
-      <div className="mx-auto flex max-w-5xl items-center gap-0.5 px-3 md:justify-center md:pl-6">
+        {/* -------- center: transport -------- */}
+        {/* shrink-0 + a stable gap so the row never reflows on a glyph swap.
+            Every target is h-11 (44px) or larger. */}
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={prev}
@@ -263,18 +245,14 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
           <button
             type="button"
             onClick={togglePlay}
-            // See PLAY_PAUSE_ATTR in useGlobalKeyboardShortcuts: this is the
-            // player's play/pause control, so the global Space shortcut yields
-            // to it (and only to it) to avoid a double-toggle.
+            // See PLAY_PAUSE_ATTR: this is the player's play/pause control, so
+            // the global Space shortcut stands down here only.
             data-sonic-playpause=""
             aria-label={playing ? "Pause" : "Play"}
             className="grid h-12 w-12 place-items-center rounded-full bg-accent text-white transition-transform active:scale-[0.96] hover:scale-105"
           >
-            {/* Play/pause morph (§3.1): the two glyphs cross-fade with a small
-                scale pop instead of hard-cutting. mode="wait" keeps the box the
-                same size so nothing shifts; 120ms each side stays inside the
-                instant token, and framer's root MotionConfig collapses it to an
-                instant swap for reduced-motion users. */}
+            {/* mode="wait" keeps the box identical while the glyphs cross-fade,
+                so the row never shifts. */}
             <AnimatePresence mode="wait" initial={false}>
               <motion.span
                 key={playing ? "pause" : "play"}
@@ -296,34 +274,12 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
           >
             <SkipForward className="h-5 w-5" />
           </button>
-          <button
-            type="button"
-            onClick={openPlayer}
-            aria-label="Open now playing"
-            aria-expanded={nowPlayingOpen}
-            className="grid h-11 w-11 place-items-center rounded-full text-muted transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 hover:text-text"
-          >
-            <Expand className="h-5 w-5" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenQueue}
-            aria-label="Open queue"
-            aria-expanded={drawerOpen}
-            className="relative grid h-11 w-11 place-items-center rounded-full text-muted transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 hover:text-text"
-          >
-            <Queue className="h-5 w-5" />
-            {queue.length > 1 && (
-              <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-white">
-                {queue.length}
-              </span>
-            )}
-          </button>
+        </div>
 
-          {/* Desktop shuffle + repeat — exposed directly in the transport row on
-              wide (lg+) layouts where space allows; a 120ms cross-fade morphs the
-              repeat glyph and an active dot marks each toggle (F1). On narrower
-              layouts these stay reachable through the overflow menu below. */}
+        {/* -------- right: volume, queue, expand -------- */}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {/* Desktop shuffle + repeat, directly in the bar on lg+ where there is
+              room; narrower layouts reach them through the overflow menu. */}
           <div className="hidden items-center gap-0.5 lg:flex">
             <button
               type="button"
@@ -331,9 +287,10 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
               aria-pressed={shuffle}
               aria-label={shuffle ? "Shuffle on" : "Shuffle off"}
               title={shuffle ? "Shuffle on" : "Shuffle off"}
-              className={`relative grid h-11 w-11 place-items-center rounded-full transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 ${
-                shuffle ? "text-accent" : "text-muted hover:text-text"
-              }`}
+              className={cn(
+                "relative grid h-11 w-11 place-items-center rounded-full transition-[color,transform] active:scale-[0.96] hover:bg-surface-2",
+                shuffle ? "text-accent" : "text-muted hover:text-text",
+              )}
             >
               <ShuffleIcon />
               <AnimatePresence initial={false}>
@@ -356,9 +313,10 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
               aria-pressed={repeat !== "off"}
               aria-label={repeatLabel(repeat)}
               title={repeatLabel(repeat)}
-              className={`relative grid h-11 w-11 place-items-center rounded-full transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 ${
-                repeat !== "off" ? "text-accent" : "text-muted hover:text-text"
-              }`}
+              className={cn(
+                "relative grid h-11 w-11 place-items-center rounded-full transition-[color,transform] active:scale-[0.96] hover:bg-surface-2",
+                repeat !== "off" ? "text-accent" : "text-muted hover:text-text",
+              )}
             >
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
@@ -383,10 +341,65 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
             </button>
           </div>
 
-          {/* Overflow "more" menu — repeat + shuffle for the widths where the
-              direct controls above are hidden. role=menuitemcheckbox semantics
-              are preserved. */}
-          <div ref={moreRef} className="relative ml-auto lg:hidden">
+          {/* Mute toggle: visible at ALL sizes (spec F10). The slider is md+. */}
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-label={isMuted ? "Unmute" : "Mute"}
+            aria-pressed={isMuted}
+            className={cn(
+              "grid h-11 w-11 shrink-0 place-items-center rounded-full",
+              "transition-[color,transform] active:scale-[0.96] hover:bg-surface-2",
+              "hidden sm:grid",
+              isMuted ? "text-accent" : "text-muted hover:text-text",
+            )}
+          >
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={isMuted ? "muted" : "unmuted"}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: DUR.instant, ease: EASE.out }}
+                className="grid place-items-center"
+              >
+                <VolumeIcon muted={isMuted} volume={volume} />
+              </motion.span>
+            </AnimatePresence>
+          </button>
+          <VolumeSlider
+            volume={isMuted ? 0 : volume}
+            onChange={setVolume}
+            className="hidden w-24 md:flex"
+          />
+
+          <button
+            type="button"
+            onClick={onOpenQueue}
+            aria-label="Open queue"
+            aria-expanded={drawerOpen}
+            className="relative grid h-11 w-11 place-items-center rounded-full text-muted transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 hover:text-text"
+          >
+            <Queue className="h-5 w-5" />
+            {queue.length > 1 && (
+              <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-white">
+                {queue.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={openPlayer}
+            aria-label="Open now playing"
+            aria-expanded={nowPlayingOpen}
+            className="grid h-11 w-11 place-items-center rounded-full text-muted transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 hover:text-text"
+          >
+            <Expand className="h-5 w-5" />
+          </button>
+
+          {/* Overflow "more" menu — repeat + shuffle for widths where the direct
+              controls above are hidden. role=menuitemcheckbox semantics kept. */}
+          <div ref={moreRef} className="relative lg:hidden">
             <button
               ref={moreTriggerRef}
               type="button"
@@ -409,15 +422,14 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={repeat !== "off"}
-                  // The name carries the CURRENT mode ("Repeat all", "Repeat
-                  // one", "Repeat off"), so a screen reader can tell repeat-one
-                  // from repeat-all — previously only the visual "one" suffix did.
+                  // The name carries the CURRENT mode so a screen reader can tell
+                  // repeat-one from repeat-all.
                   aria-label={repeatLabel(repeat)}
                   title={repeatLabel(repeat)}
                   onClick={toggleRepeat}
                   className={cn(
                     "flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-surface-2",
-                    repeat !== "off" ? "text-accent" : "text-text"
+                    repeat !== "off" ? "text-accent" : "text-text",
                   )}
                 >
                   <span className="relative">
@@ -447,7 +459,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
                   onClick={toggleShuffle}
                   className={cn(
                     "flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-surface-2",
-                    shuffle ? "text-accent" : "text-text"
+                    shuffle ? "text-accent" : "text-text",
                   )}
                 >
                   <ShuffleIcon /> Shuffle
@@ -460,15 +472,22 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
               </div>
             )}
           </div>
+        </div>
       </div>
 
-      {/* Slim seek line: full-width, so dragging anywhere along the bar seeks.
-          The COMPACT variant keeps the 44px hit area but drops the time labels
-          and the floating bubble (they would overlap the controls above); the
-          FullPlayer keeps the labelled slider, so the shared <audio> only ever
-          exposes ONE labelled slider plus this secondary affordance. */}
-      <div className="mx-auto max-w-5xl px-3 pb-1 md:pl-6">
-        <ProgressBar progress={progress} duration={duration} onSeek={seek} variant="compact" />
+      {/* Slim seek line: pinned to the bar's BOTTOM edge so the rail reads as the
+          bar's baseline and costs no layout height.
+          WHY bottom and not top, and WHY `h-11` is pulled up into an overhang:
+          the compact slider is itself a 44px-tall interactive div (the WCAG
+          touch target). Anchored at the top it covered the entire zone row — a
+          hit-test at the transport buttons returned the "Seek" slider, so every
+          click on the bar (including "Open now playing") was swallowed by a seek.
+          Here the slider is moved down by half its height so only a 22px band
+          overhangs into the bar, and the 44px target is fully preserved. */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 px-2 md:px-6">
+        <div className="pointer-events-auto relative top-[22px]">
+          <ProgressBar progress={progress} duration={duration} onSeek={seek} variant="compact" />
+        </div>
       </div>
 
       {/* Transient error banner (e.g. stream unavailable, retrying another source). */}

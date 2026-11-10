@@ -74,14 +74,18 @@ export default function BackToTop({ scrollRef, threshold = 400 }: BackToTopProps
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: 8 }}
           transition={{ duration: DUR.quick, ease: EASE.out }}
-          // Sits above the fixed mini-player on mobile and clear of the desktop
-          // bar on md+. 44px hit area on every breakpoint.
+          // Sits above the fixed mini-player using the SAME measured height the
+          // page padding uses (--player-h, published by AppProviders), instead
+          // of a hard-coded bottom-28 that drifted out of sync with the real
+          // bar. Mobile also clears the 52px tab bar + safe-area inset. 44px
+          // hit area on every breakpoint.
           className={cn(
-            "fixed bottom-28 left-1/2 z-30 grid h-11 w-11 -translate-x-1/2 place-items-center rounded-full",
+            "fixed left-1/2 z-30 grid h-11 w-11 -translate-x-1/2 place-items-center rounded-full",
+            "bottom-[calc(52px+env(safe-area-inset-bottom)+var(--player-h,0px)+0.75rem)]",
+            "md:bottom-[calc(var(--player-h,0px)+0.75rem)] md:left-auto md:right-6 md:translate-x-0",
             "border border-border bg-surface/95 text-text shadow-lg shadow-black/40 backdrop-blur",
             "transition-colors hover:bg-surface-2 hover:text-text",
             "focus-visible:outline-2 focus-visible:outline-accent",
-            "md:bottom-24 md:left-auto md:right-6 md:translate-x-0"
           )}
         >
           {/* Up chevron drawn inline on the shared 1.8px / round-cap geometry

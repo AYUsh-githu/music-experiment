@@ -112,7 +112,14 @@ export default function Artwork({ track, size = "w-12 h-12", eager = false }: Ar
     // Fixed box so layout never shifts while the image streams in. The fixed
     // box matters MORE when eager: the fetch starts at mount, but the box still
     // reserves the slot so the arriving art cannot reflow the row around it.
-    <span className={`${size} relative shrink-0 overflow-hidden rounded-lg bg-surface-2`}>
+    //
+    // WHY `block`: this is a <span>, and `h-11 w-11` are INERT on an inline box
+    // — the span computed `display: inline` at its natural size, so the inner
+    // `h-full w-full` had no containing height and the image rendered at its
+    // intrinsic resolution (a 600×600 cover inside an 44px slot, which is what
+    // blew the mini player up to ~460px). Callers pass only sizing utilities, so
+    // the display type has to come from here.
+    <span className={`${size} relative block shrink-0 overflow-hidden rounded-lg bg-surface-2`}>
       {/* eslint-disable-next-line @next/next/no-img-element -- plain img keeps bundle small for a thumbs-only widget. */}
       <img
         src={src}
@@ -120,7 +127,10 @@ export default function Artwork({ track, size = "w-12 h-12", eager = false }: Ar
         loading={eager ? "eager" : "lazy"}
         width={48}
         height={48}
-        className={`h-full w-full object-cover transition-opacity duration-[var(--dur-standard)] ease-out ${
+        // `absolute inset-0` sizes the image from the box, never the reverse:
+        // paired with `object-cover` this makes the tile the authority on size,
+        // so a cover with any intrinsic dimensions still fills exactly its slot.
+        className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-[var(--dur-standard)] ease-out ${
           hasLoaded ? "opacity-100" : "opacity-0"
         }`}
         onLoad={() => setLoadedSrc(src)}

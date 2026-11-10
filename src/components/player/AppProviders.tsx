@@ -54,6 +54,54 @@ export default function AppProviders({ children }: { children: ReactNode }) {
     setHost(playerPortalHost());
   }, []);
 
+  /**
+   * MEASURE THE PLAYER, don't guess its height (A7).
+   *
+   * WHY: `#main` reserved a hard-coded 8rem, but the mini player's real height
+   * depends on the viewport (the mobile bar stacks above the tab bar + safe
+   * area) and on state (an error banner adds a row). A wrong constant either
+   * hides the last shelf under the bar or leaves dead space. The bar publishes
+   * its own measured height into `--player-h` on the root element, and `#main`
+   * consumes it in CSS. A ResizeObserver (not a window listener) catches every
+   * cause of a change — breakpoint, banner, track with a taller label.
+   *
+   * Written straight to the documentElement's style: no React state, so this
+   * never re-renders the provider tree on a resize.
+   */
+  useEffect(() => {
+    if (!host) return;
+    if (typeof ResizeObserver === "undefined") return;
+    const root = document.documentElement;
+    const sync = () => {
+      // The mini player hides (display:none) while Now Playing is open, so its
+      // box measures 0 — correct: the overlay owns the screen and `#main` needs
+      // no clearance beneath it.
+      //
+      // WHY NOT `offsetParent !== null` as the visibility test: the bar is
+      // `position: fixed`, and a fixed element's offsetParent is ALWAYS null, so
+      // that check reported every live bar as hidden and `--player-h` stayed
+      // 0px — the exact "content hidden under the player" bug this is meant to
+      // fix. `getClientRects().length` asks the question we actually mean: does
+      // the element still generate a box?
+      const bar = host.querySelector<HTMLElement>("[data-sonic-mini]");
+      const h = bar && bar.getClientRects().length > 0 ? bar.getBoundingClientRect().height : 0;
+      root.style.setProperty("--player-h", `${Math.round(h)}px`);
+    };
+    const ro = new ResizeObserver(sync);
+    // Observe the host itself: it is stable, and we re-query the bar inside
+    // `sync` so a late-mounted bar (no track yet) is still picked up by the
+    // MutationObserver below rather than needing a new observer.
+    ro.observe(host);
+    const mo = new MutationObserver(sync);
+    mo.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+    sync();
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+      root.style.removeProperty("--player-h");
+    };
+  }, [host]);
+
   return (
     // MotionConfig at the provider root (WS0): makes reduced-motion a single
     // global opt-in for every framer-motion surface, so any OS-level

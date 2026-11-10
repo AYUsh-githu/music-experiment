@@ -130,12 +130,18 @@ export default function QueueDrawer({ open, onClose }: QueueDrawerProps) {
   return (
     <AnimatePresence>
       {open && (
-        /* z-50, one step above FullPlayer's z-40. WHY: both are aria-modal
-           overlays and the queue can be opened FROM the now-playing view. On the
-           same layer the stack order was ambiguous, and screen readers still
-           reached the covered dialog as if it were live. Being strictly above
-           makes the correct dialog the active one. */
-        <div ref={dialogRef} className="fixed inset-0 z-50">
+        <div
+          ref={dialogRef}
+          // z-50, one step above FullPlayer's z-40. WHY: both are aria-modal
+          // overlays and the queue can be opened FROM the now-playing view. On
+          // the same layer the stack order was ambiguous, and screen readers
+          // still reached the covered dialog as if it were live. Being strictly
+          // above makes the correct dialog the active one.
+          // `pointer-events-auto` re-enables the pointer inside the
+          // #sonic-player-root host, which is pointer-events-none so its empty
+          // box never blocks the page (see Shell).
+          className="pointer-events-auto fixed inset-0 z-50"
+        >
           {/* Backdrop — click anywhere outside the panel to dismiss. Fades over
               the quick token; the button itself never moves. */}
           <motion.button

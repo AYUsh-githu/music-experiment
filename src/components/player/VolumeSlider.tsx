@@ -126,7 +126,10 @@ export default function VolumeSlider({ volume, onChange, className = "" }: Volum
   const percent = Math.round(clamped * 100);
 
   return (
-    <div className={cn("relative h-11 flex-1 touch-none select-none", className)}>
+    // `min-w-0`: a flex item defaults to `min-width: auto`, so this refused to
+    // shrink below the thumb's box and pushed the volume row 6px past the
+    // full-player column, which became a horizontal scrollbar on narrow screens.
+    <div className={cn("relative h-11 min-w-0 flex-1 touch-none select-none", className)}>
       <p id={labelId} className="sr-only">
         Volume
       </p>
@@ -190,7 +193,10 @@ export default function VolumeSlider({ volume, onChange, className = "" }: Volum
         aria-hidden
         className="pointer-events-none absolute top-1/2 h-3 w-3 rounded-full"
         style={{
-          left: `${clamped * 100}%`,
+          // Same inset trick as the progress bar: the centre still travels the
+          // full 0%..100%, but the disc stays inside the slider's box so it
+          // cannot add 6px of horizontal overflow to a narrow column.
+          left: `calc(6px + (100% - 12px) * ${clamped})`,
           background: artworkColor ?? "var(--accent)",
           transform: `translate(-50%, -50%) scale(${thumbBig ? 1.25 : 1})`,
           transition: `transform ${DUR.instant * 1000}ms cubic-bezier(0.22, 1, 0.36, 1)`,

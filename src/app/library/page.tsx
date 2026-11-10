@@ -35,6 +35,7 @@ import TrackContextMenu from "@/components/track/TrackContextMenu";
 import { HistoryShelfSkeleton } from "@/components/ui/Skeleton";
 import EmptyState, { AlertIcon } from "@/components/ui/EmptyState";
 import LibraryBadges from "@/components/library/LibraryBadges";
+import LibraryRouteHero from "@/components/library/LibraryRouteHero";
 import Artwork from "@/components/track/Artwork";
 import { requestPlayQueue } from "@/lib/client/playerBridge";
 import { usePlayer, LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
@@ -46,7 +47,7 @@ import { usePageVisible } from "@/hooks/usePageVisible";
 import EqualizerBars from "@/components/ui/EqualizerBars";
 import { Play, Heart, Clock, Library } from "@/components/ui/icons";
 import { motion } from "framer-motion";
-import { revealTransition } from "@/lib/client/motion";
+import { revealTransition, DUR, EASE } from "@/lib/client/motion";
 import { cn } from "@/components/track/cn";
 
 const TABS = [
@@ -911,18 +912,26 @@ export default function LibraryPage() {
 
   return (
     <section className="mx-auto max-w-5xl">
-      {/* Shared page header scale with Search and Settings (and Home). */}
-      <h1 className="text-3xl font-bold tracking-tight text-text sm:text-4xl">Library</h1>
-      <p className="mt-1 text-sm text-muted">
-        Your favorites, playlists and play history.
-      </p>
+      {/* Route hero (Phase 7, Workstream B): animated stat band + the empty-
+          library call to action, replacing the plain heading block. It performs
+          the same IndexedDB reads this page already makes for its badges and
+          tabs, so it introduces no new data path or subscription surface. */}
+      <LibraryRouteHero />
 
       {/* Milestone chips (§ Phase 5). Derived from the same IndexedDB data the
           tabs below read, so they can never disagree with the lists on screen,
           and they need no storage of their own. */}
       <LibraryBadges />
 
-      {/* Tab bar — active tab underline in accent-2, horizontal-scroll on tiny widths. */}
+      {/* Tab bar — active tab underline in accent-2, horizontal-scroll on tiny widths.
+
+          The underline is a SHARED ELEMENT (`layoutId`), not a per-button
+          `border-b-2`: with a border on each tab the line vanishes from one
+          label and reappears under the next, which reads as two unrelated
+          highlights. One node that framer measures at the new tab and morphs to
+          makes the bar read as a single control with a current position. The
+          morph is transform-only, and reduced-motion users get the root
+          MotionConfig's instant jump. */}
       <nav
         aria-label="Library sections"
         className="mt-4 flex gap-1 overflow-x-auto border-b border-border"
@@ -936,15 +945,23 @@ export default function LibraryPage() {
               onClick={() => handleTabChange(t.id)}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "h-11 shrink-0 border-b-2 px-4 text-sm font-medium transition-colors duration-[var(--dur-micro)]",
-                "focus-visible:outline-none",
+                "relative h-11 shrink-0 px-4 text-sm font-medium transition-colors duration-[var(--dur-micro)]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-2",
                 {
-                  "border-accent-2 text-text": active,
-                  "border-transparent text-muted hover:text-text": !active,
+                  "text-text": active,
+                  "text-muted hover:text-text": !active,
                 },
               )}
             >
               {t.label}
+              {active && (
+                <motion.span
+                  aria-hidden
+                  layoutId="library-tab-underline"
+                  className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-accent-2"
+                  transition={{ duration: DUR.standard, ease: EASE.out }}
+                />
+              )}
             </button>
           );
         })}

@@ -334,7 +334,15 @@ export default function FullPlayer() {
         aria-modal="true"
         aria-label="Now playing"
         tabIndex={-1}
-        className="fixed inset-0 z-40 overflow-y-auto bg-bg relative"
+        // WHY only `fixed`: a fixed element is ALREADY a positioning context for
+        // its children, so the `relative` that used to sit here added nothing —
+        // and actively broke the overlay. Tailwind emits `relative` after `fixed`
+        // in its stylesheet, so it won and the dialog became an in-flow child of
+        // #sonic-player-root (a flex child of the Shell row), squeezing the page
+        // to whatever width was left. Never combine two position utilities.
+        // `pointer-events-auto` undoes the portal host's `pointer-events-none`
+        // (see #sonic-player-root in Shell) — this surface IS interactive.
+        className="pointer-events-auto fixed inset-0 z-40 overflow-y-auto bg-bg"
       >
         {/* Ambient now-playing backdrop: blurred art (40px, scale 1.2, ~0.3
             opacity) + slow breathing gradient, crossfading on track change.
@@ -388,19 +396,30 @@ export default function FullPlayer() {
             </div>
           </motion.header>
 
-          {/* Two-column on md+ (artwork/controls | lyrics), stacked on mobile. */}
-          <div className="mt-4 grid flex-1 gap-6 md:grid-cols-2 md:gap-8">
+          {/* Two-column on md+ (artwork/controls | lyrics), stacked on mobile.
+
+              A6: `min-w-0` on the grid and on the copy column. A grid item's
+              default `min-width: auto` sizes the track to its longest
+              unbreakable content — here a 130-char title — so the single mobile
+              column measured 1307px inside a 360px dialog and the whole sheet
+              scrolled 963px sideways. Applied from the base breakpoint (not
+              md:) so the column can also shrink in the two-column layout. */}
+          <div className="mt-4 grid min-w-0 flex-1 gap-6 md:grid-cols-2 md:gap-8">
             {/* Left: artwork, metadata, transport, seek, heart. */}
-            <section className="flex flex-col items-center justify-center text-center">
-              {/* Artwork — shares `layoutId` with MiniPlayer's art (Wave 2), so
-                  opening the full player MORPHS the mini bar's small art up to
-                  this hero size with a spring; closing animates it back. The
-                  layoutId crossfade is handled by framer-motion's layout
-                  projection (GPU transform/opacity only — no layout thrash). */}
+            <section className="flex min-w-0 flex-col items-center justify-center text-center">
+              {/* A6: NO `layoutId` here. This artwork used to carry
+                  `layoutId="sonic-np-art"` to morph from the mini bar's tile.
+                  MiniPlayer's half was removed as the A2 cause (framer's layout
+                  projection kept a stale, mis-scaled box and rendered a 44px
+                  tile at 480x360), which left this `layoutId` ORPHANED: with no
+                  partner to project against, framer still allocated a shared
+                  layout slot and sized the hero to the projected target — a
+                  1307px-wide box inside a 360px viewport, which made the whole
+                  dialog scroll 963px sideways. A shared-element morph needs BOTH
+                  ends; one end is not a partial effect, it is a broken one. */}
               <motion.div
-                layoutId="sonic-np-art"
                 transition={SPRING.soft}
-                className="relative"
+                className="relative max-w-full"
                 onPointerMove={
                   canHover
                     ? (e) => {
@@ -474,9 +493,12 @@ export default function FullPlayer() {
                     className="sonic-breathe rounded-xl"
                     style={{ animationPlayState: playing ? "running" : "paused" }}
                   >
+                    {/* A6: capped by vmin like the Home hero, instead of a fixed
+                        224px that left the art looking undersized in the middle
+                        of a wide screen and ate too much height on a short one. */}
                     <Artwork
                       track={currentTrack}
-                      size="w-56 h-56 md:w-72 md:h-72 rounded-xl"
+                      size="w-[clamp(200px,38vmin,440px)] h-[clamp(200px,38vmin,440px)] rounded-xl"
                       eager
                     />
                     {/* Breathing ring (§3.2): a 2px accent→artwork-color ring at
@@ -515,12 +537,18 @@ export default function FullPlayer() {
                     exit={{ opacity: 0, y: -12 }}
                     transition={{ duration: DUR.instant, ease: EASE.out }}
                   >
-                    <div className="flex items-center justify-center gap-2">
+                    {/* A6: `w-full min-w-0` here and `min-w-0 flex-1` on the
+                        Marquee. As a flex child the Marquee's default
+                        `min-width: auto` refuses to shrink below the full
+                        title, so a long title pushed the row (and the whole
+                        dialog) 963px wide on a 360px screen instead of
+                        scrolling inside its own clip box. */}
+                    <div className="flex w-full min-w-0 items-center justify-center gap-2">
                       {/* Long titles scroll via the shared Marquee when they
                           overflow, mirroring the MiniPlayer treatment. */}
                       <Marquee
                         text={currentTrack.title}
-                        className="mx-auto max-w-full text-xl font-semibold text-text md:text-2xl"
+                        className="min-w-0 flex-1 text-xl font-semibold text-text md:text-2xl"
                       />
                       {isPreview && (
                         <span className="shrink-0 rounded bg-surface-2 px-2 py-0.5 text-[11px] leading-none text-muted">
@@ -661,7 +689,11 @@ export default function FullPlayer() {
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: DUR.quick, ease: EASE.out, delay: entranceDelays[3] }}
-              className="mt-4 w-full max-w-sm"
+              // A6: `min-w-0` — a `w-full` flex child still defaults to
+              // `min-width: auto`, so this stayed at its 384px max-w-sm inside
+              // the 342px column and its absolutely-positioned thumb overhung
+              // the section edge (the last 6px of horizontal overflow).
+              className="mt-4 w-full min-w-0 max-w-sm"
             >
               <ProgressBar progress={progress} duration={duration} onSeek={seek} />
             </motion.div>
@@ -765,7 +797,11 @@ export default function FullPlayer() {
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: DUR.quick, ease: EASE.out, delay: entranceDelays[4] }}
-            className="relative flex min-h-0 flex-col rounded-2xl border border-border bg-surface/60 p-4 md:max-h-[calc(100vh-7rem)] md:p-5"
+            // A6: `min-w-0` so the pane can shrink below its longest lyric
+            // line, and `overflow-x-hidden` so a single unbroken word can
+            // never create a horizontal scrollbar inside the dialog. Vertical
+            // scrolling stays with the panel, which is the only scroller here.
+            className="relative flex min-h-0 min-w-0 flex-col overflow-x-hidden rounded-2xl border border-border bg-surface/60 p-4 md:max-h-[calc(100vh-7rem)] md:p-5"
           >
             {isPreview && (
               <p className="mb-2 shrink-0 text-xs text-muted">

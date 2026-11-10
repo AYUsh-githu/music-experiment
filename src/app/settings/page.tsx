@@ -36,6 +36,7 @@
  */
 import { useId, useState } from "react";
 import type { ComponentType, ReactNode, SVGProps } from "react";
+import { motion } from "framer-motion";
 import { useAppSettings } from "@/lib/client/settings";
 import {
   clearFavorites,
@@ -46,6 +47,8 @@ import {
 import { useDialog, type DialogApi } from "@/lib/client/useDialog";
 import { toast } from "@/lib/client/toast";
 import { useCanHover } from "@/hooks/useCanHover";
+import { DUR, EASE } from "@/lib/client/motion";
+import SettingsRouteHero from "@/components/settings/SettingsRouteHero";
 import { cn } from "@/components/track/cn";
 // Phase 1.1 icon set — section/row glyphs (read-only consumption).
 import {
@@ -208,12 +211,28 @@ function Segmented<T extends string>({
   /** id of the row's <label>, so the group is named by its visible text. */
   id?: string;
 }) {
+  // One thumb slides between options instead of each button snapping its own
+  // fill: the eye tracks a single moving object, which is what makes a
+  // segmented control read as one control with a current position rather than
+  // two separate toggles.
+  //
+  // WHY `layoutId` and not a translateX percentage: the options are sized by
+  // their own text ("Best" is a few px wider than "Low"), so no single
+  // percentage is the right offset for both. A shared layout id lets framer
+  // measure the ACTIVE button's real box each time and morph the thumb onto it,
+  // so the label always sits exactly on top of its own fill at any font size.
+  // That morph is a transform, so it stays inside the compositor-only budget,
+  // and the root MotionConfig collapses it for reduced-motion users.
+  //
+  // The id is scoped per group (`seg-thumb-${id}`) so two segmented controls on
+  // one page can never try to morph into each other.
+  const thumbId = `seg-thumb-${id ?? label}`;
   return (
     <div
       role="radiogroup"
       aria-labelledby={id}
       aria-label={id ? undefined : label}
-      className="flex shrink-0 overflow-hidden rounded-lg border border-border"
+      className="relative flex shrink-0 overflow-hidden rounded-lg border border-border"
     >
       {options.map(([opt, text]) => {
         const active = opt === value;
@@ -225,15 +244,28 @@ function Segmented<T extends string>({
             aria-checked={active}
             onClick={() => onChange(opt)}
             className={cn(
-              "h-11 px-4 text-sm font-semibold transition-colors duration-[var(--dur-micro)]",
-              "focus-visible:outline-none",
+              // `isolation-auto` + a per-button stacking context is unnecessary:
+              // the thumb carries `-z-10` and the buttons are `relative`, so the
+              // labels always paint above their own fill.
+              "relative h-11 px-4 text-sm font-semibold transition-colors duration-[var(--dur-micro)]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-2",
               {
-                "bg-accent text-white": active,
-                "bg-surface text-muted hover:text-text": !active,
+                "text-white": active,
+                "text-muted hover:text-text": !active,
               },
             )}
           >
-            {text}
+            {/* The fill lives INSIDE the active button, so framer's measurement
+                is the button's own padding box — no manual offset arithmetic. */}
+            {active && (
+              <motion.span
+                aria-hidden
+                layoutId={thumbId}
+                className="absolute inset-0 -z-10 rounded-[5px] bg-accent"
+                transition={{ duration: DUR.standard, ease: EASE.out }}
+              />
+            )}
+            <span className="relative">{text}</span>
           </button>
         );
       })}
@@ -421,11 +453,11 @@ export default function SettingsPage() {
 
   return (
     <section className="mx-auto max-w-5xl">
-      {/* Shared page header scale with Search and Library (and Home). */}
-      <h1 className="text-3xl font-bold tracking-tight text-text sm:text-4xl">Settings</h1>
-      <p className="mt-1 text-sm text-muted">
-        Tune playback and artwork, and manage what Sonic has stored.
-      </p>
+      {/* Route hero (Phase 7, Workstream B): shared page-header scale plus a
+          live preview of the artwork-size setting. Presentation only — it READS
+          the existing store through useAppSettings and writes nothing, and the
+          Segmented controls below remain the only writers. */}
+      <SettingsRouteHero />
       <AutoSaveNote />
 
       {/* ---------- Playback & interface ---------- */}

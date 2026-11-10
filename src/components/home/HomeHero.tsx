@@ -326,7 +326,14 @@ export default function HomeHero({
         </div>
 
         {/* --------------------------- artwork --------------------------- */}
-        <div className="relative order-first mx-auto w-full max-w-[320px] lg:order-none lg:mx-0 lg:max-w-none">
+        {/* A5: the art is capped, not merely max-width'd. With only `max-w`
+            the square grew with the column — 617px at 1920 — which made the
+            whole hero 64% of the viewport and pushed every shelf to the fold
+            edge. `clamp(220px, 34vmin, 420px)` keeps a confident square on a
+            phone (220px floor) while refusing to scale past 420px on a large
+            display, so the hero reads as a banner rather than a splash screen.
+            `justify-self` centres it in its grid cell once capped. */}
+        <div className="relative order-first mx-auto w-full max-w-[clamp(220px,34vmin,420px)] lg:order-none lg:mx-0 lg:max-w-[clamp(220px,34vmin,420px)] lg:justify-self-end">
           <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-surface-2 sonic-art-shadow">
             {/* Every slide is rendered and cross-faded by opacity: swapping
                 `src` would blank the tile mid-transition and cost a repaint. */}

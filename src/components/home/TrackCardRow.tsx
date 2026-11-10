@@ -221,10 +221,23 @@ export default function TrackCardRow({
    *  same layout so heights and gutters match exactly). pt-1 keeps the cards'
    *  hover lift (-4px) inside the scroller's own clip box of the mask, so a
    *  lifting first/last card is never sliced off. The edge fade itself is
-   *  written by updateEdges() above, on the side(s) where content is hidden. */
+   *  written by updateEdges() above, on the side(s) where content is hidden.
+   *
+   *  The `-mx-4 px-4` BLEED is scoped to single-column flow. It exists so the
+   *  cards can scroll edge-to-edge under the page gutter on a phone, but inside
+   *  a bento column that same bleed pushes the scroller 16px past the column on
+   *  both sides — over the column gap and into the neighbouring shelf. In a
+   *  container query (`@2xl`, the same breakpoint the bento grid turns on at) the
+   *  gutter is dropped and the scroller stays inside its column. */
   const scrollerClass = cn(
-    "-mx-4 flex gap-4 overflow-x-auto px-4 pb-2 pt-1",
-    "snap-x snap-proximity scroll-smooth"
+    // `sonic-no-scrollbar` (globals.css) hides the native scrollbar while
+    // keeping the element a real scroller: wheel, trackpad, touch, keyboard
+    // focus and the hover chevrons all still work. A visible OS bar inside a
+    // premium shelf reads as a leaked browser control; the edge fade already
+    // signals more content on the hidden side.
+    "flex gap-4 overflow-x-auto pb-2 pt-1 sonic-no-scrollbar",
+    "snap-x snap-mandatory scroll-smooth",
+    "-mx-4 px-4 @2xl:mx-0 @2xl:px-0"
   );
 
   return (
