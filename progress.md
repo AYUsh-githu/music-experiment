@@ -1035,3 +1035,89 @@ Live :3119 — /, /search, /library, /settings all 200; trending 14; search 12;
 **proxy Range 0-2047 → 206, `bytes 0-2047/3062721`, `audio/webm`, 2048 bytes**;
 hydration 0; non-YOUTUBEJS errors 0. SSR carries 4 `data-reveal` nodes and the
 glass classes; the aurora is intentionally absent from SSR (mounted gate).
+
+## Phase 7 — Next-Gen Effects Pass (frontend-only) — tsc/lint/build/freeze gates PASS
+
+The effects pass the ws-a foundation prepared but never wired. The checkpoint
+commit before this (`b2299ee`) says so in its own message: "independent of the
+animation work that follows". Grep confirmed which primitives were published and
+had **zero consumers**: `SCRUB_WAVE_BARS`, `DUR_CINEMATIC`, `POP_TWEEN`,
+`.sonic-fab-pop`, `TiltCard`, and the `sonic-type-*` fluid scale. This pass wires
+those and deliberately retires the rest.
+
+### Wired
+- **ProgressBar — `variant="wave"`** (`src/components/player/ProgressBar.tsx`).
+  Consumes `SCRUB_WAVE_BARS = 48` as a pseudo-waveform rail behind the thin rail:
+  48 × 2px bars, heights from a deterministic three-sine profile (`waveHeight`,
+  no randomness — the wave must not reshuffle on every render). Played bars take
+  `--accent`, upcoming `--surface-2`, and the transition is colour-only. The
+  fill is still `transform: scaleX(fillRatio)` with `origin-left`; Home/End,
+  pointer-capture and commit-on-release are untouched. The scrub thumb is
+  suppressed (`!compact && !wave`) because 48 bars are their own position
+  readout — a thumb on top is visual noise.
+- **FullPlayer** (`src/components/player/FullPlayer.tsx`): artwork entrance
+  switched from `SPRING.soft` to the cinematic settle — `opacity 0→1`,
+  `scale 0.96→1`, `duration: DUR_CINEMATIC (0.7)`, `ease: EASE.out`. A spring
+  was the wrong gesture for an arrival; it is for direct manipulation. The seek
+  bar now renders `variant="wave"`. The frozen `LyricsPanel` mount and the
+  no-`layoutId` A6 decision are unchanged.
+- **`sonic-fab-pop` celebrations.** `LibraryBadges.tsx` pops the newly earned
+  trophy; `app/library/page.tsx` pops the "+ New playlist" button on success.
+  Both use the `key={pop ? "pop" : "still"}` remount trick so a second event
+  restarts the keyframe. Reduced motion is already covered globally — the `*`
+  rule at `globals.css:322` collapses every animation-duration to 0.01ms, so no
+  per-class override was added.
+- **TiltCard on the DiscoveryWheel surface.** `intensity={5}` on the card, not
+  the dial: the dial owns `transform` for the spin, so a tilt on the same box
+  would fight it mid-rotation. The card has no other transform. `useTilt` bails
+  on touch and under reduced motion, and the glare span is aura-hidden + hidden
+  under `(hover: none)`. A nested `<section>` preserves the landmark + heading
+  that TiltCard's bare div would otherwise swallow.
+- **Fluid type scale.** `sonic-type-display` on the h1 of all three route heroes
+  (Library, Settings, Search), `sonic-type-lead` on their lead paragraphs,
+  `sonic-type-title` on shelf headings (`TrackCardRow`) and the wheel heading.
+  One `clamp()` per role instead of per-breakpoint `text-3xl sm:text-4xl`.
+
+### Deliberately NOT wired (decisions, not omissions)
+- `useScrollProgress` — no consumer needs a queryable 0..1 scroll value; Topbar
+  already drives its hairline from a MotionValue with hysteresis, which is the
+  correct owner. Wiring a second scroll subscriber would duplicate the listener.
+- `SPRING_BOUNCY` / `SPRING_MORPH` — springs with >2 keyframes throw in framer;
+  `POP_TWEEN` exists precisely so celebrations are tweens. Removing the unused
+  springs from an additive token file is churn with no reader benefit.
+- `.sonic-underline` — the link/underline affordances in scope already use
+  `:focus-visible` rings; a hover-only underline would need capability gating to
+  clear §4 and no current surface asks for it.
+
+### Gates
+`npx tsc --noEmit` exit 0 · `npm run lint` exit 0, 0 warnings · `npm run build`
+✓ compiled, 13/13 static pages generated (only the pre-existing frozen
+`spawn.ts` "dynamic filesystem access" tracing warning) · frozen diff
+(`src/lib/server`, `src/app/api`, `scripts`, `bin`, `next.config.ts`,
+`tsconfig.json`, `package.json`) **empty**.
+
+### Live smoke (`npm run start`, port 3000)
+`/`, `/search`, `/library`, `/settings` → **200**. `/api/trending` → 200,
+`/api/search?q=lofi` → 200.
+
+`/api/stream` → **503 NO_SOURCE** for every candidate tried. This is NOT a
+regression: the server log shows all four sources failing in turn —
+`youtube failed (YouTube stream blocked (PO-Token))` → Saavn → `itunes failed
+(No iTunes preview found)` → no source left. YouTube now demands a PO Token for
+this host, and the iTunes fallback has no preview for these chart tracks. The
+failover chain itself behaved correctly (each source logged, then the next). No
+`Range`/206 check could be run because no proxy URL is ever produced when
+resolution fails. Unresolved and outside this pass — the backend is frozen.
+
+### Files touched
+`src/components/player/ProgressBar.tsx`, `src/components/player/FullPlayer.tsx`,
+`src/components/library/LibraryBadges.tsx`, `src/app/library/page.tsx`,
+`src/components/home/DiscoveryWheel.tsx`, `src/components/home/TrackCardRow.tsx`,
+`src/components/library/LibraryRouteHero.tsx`,
+`src/components/settings/SettingsRouteHero.tsx`,
+`src/components/search/SearchRouteHero.tsx`.
+
+### Next step
+Stream resolution is the blocker for any end-to-end playback verification
+(PO-Token on YouTube, thin iTunes preview coverage). That needs a decision, not
+a patch — it is backend, and the freeze is still in force.

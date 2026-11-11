@@ -26,7 +26,7 @@ import AmbientNowPlaying from "@/components/ui/AmbientBackdrop";
 import ProgressBar from "./ProgressBar";
 import VolumeSlider from "./VolumeSlider";
 import { useScrollLock } from "./useScrollLock";
-import { DUR, EASE, SPRING, POP_TWEEN, STAGGER } from "@/lib/client/motion";
+import { DUR, EASE, POP_TWEEN, STAGGER, DUR_CINEMATIC } from "@/lib/client/motion";
 import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
 import { useCanHover } from "@/hooks/useCanHover";
 import { cn } from "@/components/track/cn";
@@ -418,7 +418,16 @@ export default function FullPlayer() {
                   dialog scroll 963px sideways. A shared-element morph needs BOTH
                   ends; one end is not a partial effect, it is a broken one. */}
               <motion.div
-                transition={SPRING.soft}
+                // Cinematic first-paint settle (Phase 7): the artwork lands with
+                // a slow fade + settle (0.96→1) on the hero window only — the
+                // one moment DUR_CINEMATIC (0.7 s) is for. Transform/opacity
+                // only; the same node's layout is untouched, and the interior
+                // tilt keeps its own transform (this outer wrapper and the tilt
+                // motion.div never share a transform channel). Reduced motion:
+                // the root MotionConfig collapses both to an instant appear.
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ duration: DUR_CINEMATIC, ease: EASE.out }}
                 className="relative max-w-full"
                 onPointerMove={
                   canHover
@@ -684,7 +693,10 @@ export default function FullPlayer() {
                 </button>
               </motion.div>
 
-            {/* Seek bar */}
+            {/* Seek bar — the Phase 7 "wave" variant: the deterministic
+                pseudo-waveform rail (SCRUB_WAVE_BARS bars, aria-hidden; the
+                slider semantics are unchanged). Same drag/commit mechanics as
+                the plain rail, only the visible track differs. */}
             <motion.div
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
@@ -695,7 +707,7 @@ export default function FullPlayer() {
               // the section edge (the last 6px of horizontal overflow).
               className="mt-4 w-full min-w-0 max-w-sm"
             >
-              <ProgressBar progress={progress} duration={duration} onSeek={seek} />
+              <ProgressBar variant="wave" progress={progress} duration={duration} onSeek={seek} />
             </motion.div>
 
             {/* Volume (defect 10): mute toggle + slider. Mute stays visible at all

@@ -165,8 +165,11 @@ export default function LibraryRouteHero({ refreshKey = 0 }: LibraryRouteHeroPro
         aria-hidden
         className="pointer-events-none absolute -inset-x-2 -top-2 -z-10 h-40 rounded-3xl bg-gradient-to-br from-accent/15 via-accent-2/10 to-transparent"
       />
-      <h1 className="text-3xl font-bold tracking-tight text-text sm:text-4xl">Library</h1>
-      <p className="mt-1 text-sm text-muted">
+      {/* sonic-type-display (fluid 28→44px) replaces the fixed text-3xl/4xl
+          pair so the page heading rides the shared fluid scale — one system
+          for every route's hero instead of two hard breakpoints. */}
+      <h1 className="sonic-type-display font-bold tracking-tight text-text">Library</h1>
+      <p className="sonic-type-lead mt-1 text-muted">
         Your favorites, playlists and play history.
       </p>
       {/* Empty-library call to action: the tiles below would all read 0, so

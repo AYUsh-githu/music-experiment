@@ -32,6 +32,7 @@ import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { DUR, EASE } from "@/lib/client/motion";
 import { Sparkle } from "@/components/ui/icons";
 import AnimatedNumber from "@/components/ui/AnimatedNumber";
+import TiltCard from "@/components/ui/TiltCard";
 
 /** Number of decorative wedges around the dial. Purely visual. */
 const WEDGES = 12;
@@ -105,11 +106,21 @@ export default function DiscoveryWheel({ tracks, onPlay }: DiscoveryWheelProps) 
   }, [canSpin, pool, reducedMotion, onPlay, rotation]);
 
   return (
-    <section
-      aria-labelledby="discovery-wheel-heading"
+    <TiltCard
+      intensity={5}
       className="rounded-2xl border border-border bg-surface p-5"
     >
-      <h2 id="discovery-wheel-heading" className="text-lg font-semibold text-text">
+      {/* TiltCard IS the section surface (Phase 7 next-gen pass): the pointer
+          3D-tilt + glare built in ws-a, wired here. WHY the CARD and not the
+          dial: the dial owns `transform` for the spin — a tilt on the same box
+          would fight it mid-rotation. The card wrapper has no other transform,
+          so it is the one node where the tilt composes safely. useTilt bails on
+          touch and under reduced motion (the wrapper renders a plain div
+          there), and the glare span it appends is aria-hidden + display:none
+          under the `(hover: none)` CSS guard. A nested <section> keeps the
+          landmark + heading semantics TiltCard's div would otherwise swallow. */}
+      <section aria-labelledby="discovery-wheel-heading">
+      <h2 id="discovery-wheel-heading" className="sonic-type-title font-semibold text-text">
         Can&apos;t decide?
       </h2>
       <p className="mt-1 text-sm text-muted">
@@ -175,6 +186,7 @@ export default function DiscoveryWheel({ tracks, onPlay }: DiscoveryWheelProps) 
           </p>
         </div>
       </div>
-    </section>
+      </section>
+    </TiltCard>
   );
 }

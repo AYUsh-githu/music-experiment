@@ -94,8 +94,11 @@ export default function SettingsRouteHero() {
         aria-hidden
         className="pointer-events-none absolute -inset-x-2 -top-2 -z-10 h-40 rounded-3xl bg-gradient-to-br from-accent/15 via-accent-2/10 to-transparent"
       />
-      <h1 className="text-3xl font-bold tracking-tight text-text sm:text-4xl">Settings</h1>
-      <p className="mt-1 text-sm text-muted">
+      {/* Fluid scale (Phase 7): same treatment as the Library hero — one
+          clamp()-driven heading size for every route instead of two
+          breakpoints. */}
+      <h1 className="sonic-type-display font-bold tracking-tight text-text">Settings</h1>
+      <p className="sonic-type-lead mt-1 text-muted">
         Tune playback and artwork, and manage what Sonic has stored.
       </p>
 

@@ -55,13 +55,13 @@
  */
 
 import { useRef, useState } from "react";
-import { DUR } from "@/lib/client/motion";
+import { DUR, SCRUB_WAVE_BARS } from "@/lib/client/motion";
 import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { OWNED_KEYS_ATTR } from "@/lib/client/useGlobalKeyboardShortcuts";
 import { cn } from "@/components/track/cn";
 
-type ProgressBarVariant = "full" | "compact";
+type ProgressBarVariant = "full" | "compact" | "wave";
 
 interface ProgressBarProps {
   progress: number; // seconds into the track
@@ -70,9 +70,11 @@ interface ProgressBarProps {
   /**
    * "full" (default) = thumb + time labels + scrub bubble.
    * "compact" = bare rail for a transport row (no labels, no bubble).
+   * "wave" = deterministic pseudo-waveform rail (Phase 7 next-gen pass) for the
+   * FullPlayer seek row: same slider mechanics, a visually distinct rail.
    */
   variant?: ProgressBarVariant;
-  /** Extra wrapper classes (sizing). Only applied by the "full" variant. */
+  /** Extra wrapper classes (sizing). Only applied by the "full"/"wave" variants. */
   className?: string;
 }
 
@@ -80,6 +82,28 @@ interface ProgressBarProps {
 const RAIL_HEIGHT = "h-1.5";
 /** COMPACT rail: the slimmer height used when the bar sits in a transport row. */
 const COMPACT_RAIL_HEIGHT = "h-1";
+
+/**
+ * Deterministic bar heights for the "wave" variant (Phase 7 next-gen pass).
+ *
+ * WHY deterministic and not a hash of the real waveform: decoding actual audio
+ * would need a Web Audio analyser, and the shared <audio> has no crossOrigin —
+ * a MediaElementSource on it outputs SILENCE (the Phase 5 §deferred verdict).
+ * A per-index pseudo-waveform is honest about being decoration (aria-hidden,
+ * the real value stays in the slider's ARIA attributes) while giving the seek
+ * row the visual identity the spec's "pseudo-waveform in the scrubber" asks
+ * for. SCRUB_WAVE_BARS (48) is the count the motion token publishes; the
+ * heights are computed from an index-keyed product of sines so the profile
+ * never changes between renders or tracks — no layout shift, no flicker.
+ */
+function waveHeight(i: number, bars: number): number {
+  // Two interleaved sines + a sawtooth nudge: smooth-ish envelope with visible
+  // per-bar variation. 0.28 floor keeps even the "quiet" bars legible.
+  const a = Math.sin((i / bars) * Math.PI * 6);
+  const b = Math.sin((i / bars) * Math.PI * 17 + 1.3);
+  const c = Math.sin(i * 12.9898) * 0.5 + 0.5; // pseudo-random micro jitter
+  return 0.28 + 0.62 * (0.55 * (0.5 + 0.5 * a) + 0.35 * (0.5 + 0.5 * b) + 0.1 * c);
+}
 
 /** Format seconds as m:ss (e.g. 3:07). Clamps negatives to 0. */
 function formatTime(sec: number): string {
@@ -98,6 +122,7 @@ export default function ProgressBar({
 }: ProgressBarProps) {
   const max = duration > 0 ? duration : 0;
   const compact = variant === "compact";
+  const wave = variant === "wave";
   // Artwork-driven tint (§2.2/§3.1): the played portion runs accent → the
   // current cover's color. `null` (no track / extraction failed / CDN refused
   // CORS) leaves the original flat accent untouched — never a broken-looking bar.
@@ -383,18 +408,54 @@ export default function ProgressBar({
           />
         </div>
 
+        {/* Wave rail (variant="wave" only, Phase 7 next-gen pass): a row of
+            deterministic bars whose PLAYED portion is accent-tinted and whose
+            UNPLAYED portion stays muted. The bars are a sibling of the thin
+            rail above (which still renders underneath as the baseline) and are
+            absolutely positioned over it, so the interactive box is unchanged.
+
+            WHY per-bar opacity/color instead of one masked fill: each bar needs
+            its own played/unplayed state, and painting 48 static spans is
+            cheaper than a per-bar mask animation. NOTHING animates here — the
+            colours simply cross the played boundary as `progress` changes,
+            which is a state-driven paint (like text), not an animation. The
+            whole row is aria-hidden: the slider's ARIA value above is the real
+            state, and 48 invisible spans must never enter the a11y tree.
+
+            Reduced motion: nothing to gate — no keyframes. The static-bar
+            fallback IS the bar row itself. */}
+        {wave && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 top-1/2 flex -translate-y-1/2 items-center justify-between"
+            style={{ height: 28 }}
+          >
+            {Array.from({ length: SCRUB_WAVE_BARS }, (_, i) => {
+              const played = i / SCRUB_WAVE_BARS <= fillRatio;
+              // Heights come from the deterministic profile; the played side
+              // additionally stretches bars slightly taller for emphasis.
+              const h = Math.max(4, Math.round(waveHeight(i, SCRUB_WAVE_BARS) * (played ? 26 : 20)));
+              return (
+                <span
+                  key={i}
+                  className="w-[2px] shrink-0 rounded-full transition-colors duration-[var(--dur-micro)]"
+                  style={{
+                    height: h,
+                    background: played ? "var(--accent)" : "var(--surface-2)",
+                  }}
+                />
+              );
+            })}
+          </div>
+        )}
+
         {/* Thumb — grows while hovering/focused/pressed for a clear affordance.
             Grown with a `scale` transform only (never width/height). Centred on
             the position via a static `left` percentage + translateX(-50%).
             pointer-events-none so the slider element captures the drag above it.
             COMPACT hides it (a 4px rail with a knob reads as a defect, and the
             bar is a secondary affordance there). */}
-        {/* A6/R2: the thumb is inset by its own half-width so its centre can
-            travel 0%..100% of the rail and never hang past either end — at 100%
-            it used to overhang the column by 6px and give a narrow layout a
-            horizontal scrollbar. Inset is a static style, so scrubbing still
-            costs only the existing transform. */}
-        {!compact && (
+        {!compact && !wave && (
           <div
             aria-hidden
             key={shakeKey}

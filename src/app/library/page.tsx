@@ -518,6 +518,11 @@ export default function LibraryPage() {
   // Which playlist is expanded to show its tracks + "add song" mini-flow.
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
+  // §3.4 one-shot celebration flag: true for ~400ms after a playlist is
+  // created, driving the .sonic-fab-pop keyframe on the "+ New playlist"
+  // button. Cleared by a timeout in the create handler; nothing persists.
+  const [celebrate, setCelebrate] = useState(false);
+
   // Per-section failures (WS6). A failed read no longer blanks the page.
   const [errors, setErrors] = useState<SectionError>({});
 
@@ -732,6 +737,12 @@ export default function LibraryPage() {
       if (!trimmed) return;
       await createPlaylist(trimmed);
       await loadPlaylists();
+      // One-shot .sonic-fab-pop celebration on the "+ New playlist" button
+      // (§3.4, built but never wired until Phase 7's effects pass). Fire-and-
+      // forget: the state re-keys the button, the keyframe plays once, and the
+      // timeout clears the flag so a SECOND creation can pop again too.
+      setCelebrate(true);
+      window.setTimeout(() => setCelebrate(false), 400);
       toast.success(`Playlist “${trimmed}” created`);
     });
   }, [exclusive, loadPlaylists, dialog]);
@@ -1019,7 +1030,15 @@ export default function LibraryPage() {
                 onClick={handleCreatePlaylist}
                 disabled={mutating}
                 aria-busy={mutating}
-                className="h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-white transition-colors hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent"
+                // §3.4 one-shot celebration (Phase 7): re-keying on
+                // `celebrate` replays .sonic-fab-pop on the button that CREATED
+                // a playlist, so the action itself acknowledges the success
+                // (the toast confirms it; the pop makes the button feel it).
+                key={celebrate ? "pop" : "still"}
+                className={cn(
+                  "h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-white transition-colors hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent",
+                  celebrate && "sonic-fab-pop"
+                )}
               >
                 + New playlist
               </button>

@@ -75,8 +75,8 @@ export default function SearchRouteHero({ hasQuery, onPick }: SearchRouteHeroPro
       {/* The h1 stays a plain, static heading: the page's existing outline and
           the Topbar's title hand-off both key off it being the first-level
           heading. Motion lives on the decorative layer beneath. */}
-      <h1 className="text-3xl font-bold tracking-tight text-text sm:text-4xl">Search</h1>
-      <p className="mt-1 flex min-h-[1.25rem] items-center gap-1.5 text-sm text-muted">
+      <h1 className="sonic-type-display font-bold tracking-tight text-text">Search</h1>
+      <p className="sonic-type-lead mt-1 flex min-h-[1.25rem] items-center gap-1.5 text-muted">
         <span>Find a track by song, artist or album.</span>
         {/* Rotating example, revealed only on the idle state — it disappears the
             moment the user types, so it never competes with their own query.

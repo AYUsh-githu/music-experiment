@@ -242,10 +242,12 @@ export default function TrackCardRow({
 
   return (
     <section aria-label={heading}>
-      {/* §2.3 consistent header: text-lg tracking-tight, with an optional
-          "Show all" affordance on the right when the parent passed a route. */}
+      {/* §2.3 consistent header — now on the shared fluid scale
+          (sonic-type-title, 20→26px clamp) so every shelf heading scales with
+          the viewport instead of holding one fixed size. The optional "Show
+          all" affordance on the right appears when the parent passed a route. */}
       <div className="mb-3 flex items-baseline justify-between gap-4">
-        <h2 className="text-lg font-semibold tracking-tight text-text">{heading}</h2>
+        <h2 className="sonic-type-title font-semibold tracking-tight text-text">{heading}</h2>
         {showAllHref && (
           <Link
             href={showAllHref}

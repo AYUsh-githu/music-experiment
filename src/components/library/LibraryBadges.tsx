@@ -29,7 +29,7 @@
  * an explicit "locked" suffix for assistive tech.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   getFavorites,
   getHistory,
@@ -95,8 +95,24 @@ const BADGES: BadgeRule[] = [
 
 const EMPTY_COUNTS: LibraryCounts = { favorites: 0, plays: 0, playlists: 0 };
 
+/**
+ * One-shot badge-unlock pop (Phase 7 celebration pass).
+ *
+ * WHY inside the counts effect and not in a click handler: badges are derived,
+ * not written — a badge can also flip in ANOTHER tab (the `storage` event
+ * triggers `load` here), and the pop should mark the unlock wherever it
+ * becomes visible. The ref records the previous earned-count; when a re-read
+ * raises it, the NEWEST earned badge id is remembered so its chip plays the
+ * CSS `.sonic-fab-pop` once (React re-keys the span), then the memory clears.
+ *
+ * A LOWERED count (a cleared library) never pops: losing data is not a
+ * celebration. First mount also never pops (prev === -1 sentinel), so a page
+ * load with everything already earned renders quiet.
+ */
 export default function LibraryBadges() {
   const [counts, setCounts] = useState<LibraryCounts>(EMPTY_COUNTS);
+  const [popId, setPopId] = useState<string | null>(null);
+  const prevEarnedRef = useRef(-1);
 
   useEffect(() => {
     let cancelled = false;
@@ -117,6 +133,24 @@ export default function LibraryBadges() {
           plays: history.length,
           playlists: playlists.length,
         });
+        // Celebration detection (see popId above): only a RISE over the last
+        // observed count pops, and only the newly-earned badge at the table's
+        // earned boundary — the newest one that just crossed its threshold.
+        const next = BADGES.filter((b) =>
+          b.earned({ favorites: favorites.length, plays: history.length, playlists: playlists.length })
+        );
+        const prev = prevEarnedRef.current;
+        prevEarnedRef.current = next.length;
+        if (prev >= 0 && next.length > prev) {
+          const newly = next[prev];
+          if (newly) {
+            setPopId(newly.id);
+            // Clear after the keyframe's natural duration (320ms) + a frame, so
+            // the same badge could pop again if it were re-locked and re-earned
+            // (a cleared library, then a fresh favorite) within one session.
+            window.setTimeout(() => setPopId(null), 400);
+          }
+        }
       } catch {
         if (!cancelled) setCounts(EMPTY_COUNTS);
       }
@@ -168,9 +202,22 @@ export default function LibraryBadges() {
                     : "border-border bg-surface text-muted opacity-50"
                 )}
               >
-                {/* Icon is decorative: the label beside it carries the meaning,
-                    and the status is spoken by the text below. */}
-                <Trophy className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                {/* Badge-unlock pop (Phase 7 celebration): re-keying this span
+                    when it is the freshly-earned badge replays the one-shot
+                    .sonic-fab-pop keyframe (transform-only, 320ms). The global
+                    reduced-motion guard collapses it to an instant settle, and
+                    aria-hidden means the pop is invisible to the a11y tree —
+                    the "earned" sr-only status below already announces it. */}
+                <span
+                  key={popId === badge.id ? "pop" : "still"}
+                  aria-hidden
+                  className={cn(
+                    "grid place-items-center",
+                    popId === badge.id && "sonic-fab-pop"
+                  )}
+                >
+                  <Trophy className="h-3.5 w-3.5 shrink-0" />
+                </span>
                 {badge.label}
                 {/* Status is in the DOM, not only implied by colour. */}
                 <span className="sr-only">{earned ? "— earned" : "— locked"}</span>
