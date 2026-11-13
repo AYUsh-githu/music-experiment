@@ -42,3 +42,6 @@ next-env.d.ts
 
 # frontend upgrade baseline artifacts (local-only, never committed)
 scripts/frontend/out/
+
+# Local visual-QA screenshots (regenerated, not source)
+/shots/
