@@ -25,8 +25,11 @@ import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import AmbientNowPlaying from "@/components/ui/AmbientBackdrop";
 import ProgressBar from "./ProgressBar";
 import SeekWaveform from "./SeekWaveform";
+import FrequencyBars from "./FrequencyBars";
+import FlipCover from "./FlipCover";
 import DecodeStrip from "./DecodeStrip";
 import ReactiveArtworkFrame from "./ReactiveArtworkFrame";
+import VinylDisc from "./VinylDisc";
 import SongStatusLine from "./SongStatusLine";
 import VolumeSlider from "./VolumeSlider";
 import { useScrollLock } from "./useScrollLock";
@@ -122,6 +125,9 @@ export default function FullPlayer() {
   /* ----------------------------- favorite ----------------------------- */
 
   const [favorite, setFavorite] = useState(false);
+  // Vinyl mode: a presentation toggle only. It does not change playback, the
+  // queue, or any persisted setting, so it resets to the cover on each open.
+  const [vinyl, setVinyl] = useState(false);
   const [favoritePending, setFavoritePending] = useState(false);
 
   // Seed the heart from IndexedDB whenever the loaded track changes.
@@ -466,11 +472,42 @@ export default function FullPlayer() {
                     {/* A6: capped by vmin like the Home hero, instead of a fixed
                         224px that left the art looking undersized in the middle
                         of a wide screen and ate too much height on a short one. */}
-                    <Artwork
-                      track={currentTrack}
-                      size="w-[clamp(200px,38vmin,440px)] h-[clamp(200px,38vmin,440px)] rounded-xl"
-                      eager
-                    />
+                    {!vinyl && (
+                      // Tactile flip: a click turns the cover over to reveal the track
+                      // details on its reverse. The cover keeps its exact box size.
+                      <FlipCover
+                        label={currentTrack.title}
+                        size={320}
+                        front={
+                          <Artwork
+                            track={currentTrack}
+                            size="h-full w-full rounded-xl"
+                            eager
+                          />
+                        }
+                        back={
+                          <div className="flex flex-col items-center gap-2">
+                            <p className="text-lg font-semibold text-text">{currentTrack.title}</p>
+                            <p className="text-sm text-muted">{currentTrack.artist}</p>
+                            {currentTrack.album && (
+                              <p className="text-xs text-muted/80">{currentTrack.album}</p>
+                            )}
+                            <p className="mt-2 text-[11px] uppercase tracking-[0.18em] text-muted">
+                              Tap to flip back
+                            </p>
+                          </div>
+                        }
+                      />
+                    )}
+                    {/* Vinyl mode swaps the cover for a spinning record in the same
+                        box. When vinyl is on the cover is not rendered behind it, so
+                        only the disc shows and the cover layers below are skipped. */}
+                    {vinyl && (
+                      <div className="absolute inset-0 grid place-items-center">
+                        <VinylDisc artwork={currentTrack.artwork} size={320} />
+                      </div>
+                    )}
+
                     {/* Reactive cover echo (Phase 8): two clipped copies of the
                         same artwork drift in opposite directions inside the
                         frame, so the cover reads as a live lens. Omitted under
@@ -601,6 +638,16 @@ export default function FullPlayer() {
               >
                 <button
                   type="button"
+                  onClick={() => setVinyl((v) => !v)}
+                  aria-pressed={vinyl}
+                  aria-label={vinyl ? "Vinyl mode on" : "Vinyl mode off"}
+                  title="Vinyl mode"
+                  className="grid h-11 w-11 place-items-center rounded-full text-muted transition-colors hover:text-text aria-pressed:text-accent"
+                >
+                  <span aria-hidden className="text-base leading-none">◉</span>
+                </button>
+                <button
+                  type="button"
                   onClick={toggleShuffle}
                   aria-pressed={shuffle}
                   aria-label={shuffle ? "Shuffle on" : "Shuffle off"}
@@ -723,6 +770,9 @@ export default function FullPlayer() {
               // the section edge (the last 6px of horizontal overflow).
               className="mt-4 w-full min-w-0 max-w-sm"
             >
+              {/* Playhead-driven visualizer (see FrequencyBars: deliberately NOT a
+                  real audio analyser, to avoid silencing the shared <audio>). */}
+              <FrequencyBars seed={currentTrack.id} currentTime={progress} playing={playing} />
               <ProgressBar variant="wave" progress={progress} duration={duration} onSeek={seek} />
             </motion.div>
 
@@ -866,6 +916,7 @@ export default function FullPlayer() {
                 lines={synced ?? []}
                 plainLyrics={lyrics?.ok && lyrics.plain ? lyrics.plain : null}
                 currentTime={progress}
+                durationSec={duration}
                 isPlaying={playing}
                 onSeek={seek}
               />

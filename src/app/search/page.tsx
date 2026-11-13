@@ -269,15 +269,23 @@ export default function SearchPage() {
 
   /** Record a trimmed query as the newest chip (dedupe + cap 8) and persist. */
   const rememberSearch = useCallback((q: string) => {
+    // WHY dedupe the COMBINED list: the new query is prepended to the stored
+    // chips, so if it is already stored, a naive prepend duplicates it. That
+    // duplicate key is what React warned about. Running the joined list back
+    // through parseRecent (which dedupes and trims) guarantees unique chips.
+    const trimmed = q.trim();
+    if (!trimmed) return;
     try {
-      const next = [q, ...parseRecent(window.localStorage.getItem(RECENT_KEY))]
-        .slice(0, RECENT_CAP);
+      const next = parseRecent(
+        JSON.stringify([trimmed, ...parseRecent(window.localStorage.getItem(RECENT_KEY))]),
+      );
       window.localStorage.setItem(RECENT_KEY, JSON.stringify(next));
       setRecent(next);
     } catch {
       // Quota/privacy failure: chips still work for this session via setRecent.
     }
   }, []);
+
 
   const clearRecent = useCallback(() => {
     try {

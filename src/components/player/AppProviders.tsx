@@ -26,6 +26,7 @@ import MiniPlayer from "./MiniPlayer";
 import QueueDrawer from "./QueueDrawer";
 import FullPlayer from "./FullPlayer";
 import Toaster from "@/components/ui/Toaster";
+import CommandPalette from "@/components/player/CommandPalette";
 
 /**
  * Portal target for the shell-level player surfaces, or `document.body` when the
@@ -149,6 +150,8 @@ export default function AppProviders({ children }: { children: ReactNode }) {
               Renders nothing but keeps Space/←/→ operable app-wide, including while
               the FullPlayer overlay or queue drawer is open. */}
           <GlobalKeyboardShortcuts />
+          {/* Ctrl/Cmd+K palette. Mounted here so it is available on every route. */}
+          <CommandPalette />
           {/* Bridges the Shell's "open the player" request (Phase 8). The rail
               overlay's footer is inside the Shell, which is ABOVE this provider
               and so cannot call openPlayer() — it dispatches a custom event

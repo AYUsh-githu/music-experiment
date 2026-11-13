@@ -26,10 +26,12 @@
 import {
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import { splitWords, lineProgress, wordsSung } from "@/lib/client/karaoke";
 import { motion } from "framer-motion";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { DUR, EASE } from "@/lib/client/motion";
@@ -49,6 +51,8 @@ export interface LyricsPanelProps {
   plainLyrics: string | null;
   /** Current playback time in seconds (~4 Hz; must be leaf-subscribed). */
   currentTime: number;
+  /** Track duration in seconds. Ends the LAST line's span for karaoke timing. */
+  durationSec?: number;
   /** Whether audio is currently playing. */
   isPlaying: boolean;
   /** Seek the player to a time in seconds (additive PlayerContext `seek`). */
@@ -139,6 +143,7 @@ export default function LyricsPanel({
   lines,
   plainLyrics,
   currentTime,
+  durationSec,
   isPlaying,
   onSeek,
 }: LyricsPanelProps) {
@@ -322,7 +327,18 @@ export default function LyricsPanel({
                     }
                   >
                     <span className={cn("block text-base leading-relaxed", isActive && "font-semibold")}>
-                      {line.text || " "}
+                      {isActive && line.text ? (
+                        // Karaoke split for the active line only. The end is the NEXT
+                        // line start, or the track duration for the final line.
+                        <KaraokeWords
+                          text={line.text}
+                          startMs={line.timeMs}
+                          endMs={i + 1 < lines.length ? lines[i + 1].timeMs : (durationSec ?? currentTime) * 1000}
+                          currentMs={currentTime * 1000}
+                        />
+                      ) : (
+                        line.text || " "
+                      )}
                     </span>
                   </button>
                 </li>
@@ -361,3 +377,45 @@ export default function LyricsPanel({
  * importing the panel's default (keeps the frozen default export untouched).
  */
 export { LyricsSkeleton };
+
+/**
+ * KaraokeWords — the active lyric line, sung word by word.
+ *
+ * WHY a separate component: it is the only piece that needs the per-word split,
+ * and keeping it here stops the whole list from recomputing word spans on every
+ * playhead tick. It only re-renders when the playhead crosses a word boundary,
+ * because `wordsSung` changes a few times per line, not every frame.
+ *
+ * Accuracy: LRC gives one timestamp per LINE, so word timing is an even split of
+ * the line's span (see lib/client/karaoke.ts). It is karaoke-style, not exact sync.
+ */
+export function KaraokeWords({
+  text,
+  startMs,
+  endMs,
+  currentMs,
+}: {
+  text: string;
+  startMs: number;
+  endMs: number;
+  currentMs: number;
+}) {
+  const words = useMemo(() => splitWords(text), [text]);
+  const sung = wordsSung(words.length, lineProgress(startMs, endMs, currentMs));
+  return (
+    <span className="inline">
+      {words.map((w, i) => (
+        <span
+          key={`${i}-${w}`}
+          className={cn(
+            "transition-colors duration-[var(--dur-micro)]",
+            i < sung ? "text-accent" : "text-text/60",
+          )}
+        >
+          {w}
+          {i < words.length - 1 ? " " : ""}
+        </span>
+      ))}
+    </span>
+  );
+}
