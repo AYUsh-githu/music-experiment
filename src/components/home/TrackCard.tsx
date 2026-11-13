@@ -6,6 +6,13 @@
  * browsed sideways like a radio/charts shelf, so each unit is a compact
  * portrait with the art doing the heavy lifting.
  *
+ * Phase 8 shared-element continuity: when a shelf passes `destinationPrefix`,
+ * this card's artwork carries a `layoutId` (`prefix-trackId`) that the target
+ * route's first TrackRow re-claims, so tapping "Search for more" / "Show all"
+ * morphs ONE artwork box from the pixel card into the row at the other end.
+ * A layoutId needs both ends alive in the same framer tree — which is why this
+ * only fires when the destination list is rendering that exact track.
+ *
  * Accessibility: the play surface is TWO sibling <button>s that fire the same
  * action — the artwork tile and the title/artist block — and the "…" context
  * menu is a THIRD sibling pinned to the tile's corner. They sit side by side
@@ -27,7 +34,9 @@
  * surface opening the shared track menu (F8).
  */
 import { useRef } from "react";
+import { motion } from "framer-motion";
 import type { Track } from "@/lib/types";
+import { SPRING_MORPH } from "@/lib/client/motion";
 import { usePlayer } from "@/lib/client/PlayerContext";
 import { useCanHover } from "@/hooks/useCanHover";
 import { useRipple } from "@/hooks/useRipple";
@@ -35,6 +44,7 @@ import { useMagnetic, MAGNETIC_TRANSFORM } from "@/hooks/useMagnetic";
 import Artwork from "@/components/track/Artwork";
 import TrackContextMenu from "@/components/track/TrackContextMenu";
 import EqualizerBars from "@/components/ui/EqualizerBars";
+import SpecularGlare from "@/components/player/SpecularGlare";
 import { cn } from "@/components/track/cn";
 
 interface TrackCardProps {
@@ -48,17 +58,27 @@ interface TrackCardProps {
    * card that does not pass it is pixel-identical to before.
    */
   meta?: string | null;
+  /**
+   * Shared-element namespace (Phase 8). When set, this card's artwork carries a
+   * `layoutId` of `${destinationPrefix}-${track.id}` that the target route's
+   * first TrackRow re-claims, so the navigation morphs one artwork box instead
+   * of cross-fading two layouts. Unset ⇒ plain rendering, as before.
+   */
+  destinationPrefix?: string;
 }
 
 /** A Track may travel with a `meta` caption attached (see TrackCardRowItem) —
  *  reading it here keeps the caption wired to its own track with no lookup. */
 type TrackWithMeta = Track & { meta?: string | null };
 
-export default function TrackCard({ track, onPlay, featured = false, meta }: TrackCardProps) {
+export default function TrackCard({ track, onPlay, featured = false, meta, destinationPrefix }: TrackCardProps) {
   const { currentTrack, playing, togglePlay } = usePlayer();
   const isCurrent = currentTrack?.id === track.id;
   const isPlayingCurrent = isCurrent && playing;
   const canHover = useCanHover();
+  // The layoutId this card claims, if its shelf declared a destination. Kept as
+  // a plain const so the JSX below reads one binding, not a property chain.
+  const destinationId = destinationPrefix ? `${destinationPrefix}-${track.id}` : undefined;
   // Explicit prop first, then a `meta` riding along on the Track object (how the
   // Home hero passes it, where the row is built as `{...track, meta}`).
   const label = meta ?? (track as TrackWithMeta).meta ?? null;
@@ -93,7 +113,7 @@ export default function TrackCard({ track, onPlay, featured = false, meta }: Tra
       ref={surfaceRef}
       aria-current={isCurrent ? "true" : undefined}
       className={cn(
-        "group/sheen group relative flex shrink-0 flex-col items-start",
+        "group/sheen sonic-glare-host group relative flex shrink-0 flex-col items-start",
         "transition-transform duration-[var(--dur-micro)] active:scale-[0.97]"
       )}
     >
@@ -108,8 +128,8 @@ export default function TrackCard({ track, onPlay, featured = false, meta }: Tra
         label={`More options for ${track.title}`}
         pressSurfaceRef={surfaceRef}
         triggerClassName={cn(
-          "absolute right-1.5 top-1.5 z-10 bg-black/40 text-white backdrop-blur hover:bg-black/60",
-          "focus-visible:bg-black/60",
+          "absolute right-1.5 top-1.5 z-10 bg-[var(--art-scrim)] text-[var(--art-scrim-text)] backdrop-blur hover:bg-[var(--art-scrim-hover)]",
+          "focus-visible:bg-[var(--art-scrim-hover)]",
           {
             "opacity-100": !canHover,
             "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100": canHover,
@@ -153,13 +173,33 @@ export default function TrackCard({ track, onPlay, featured = false, meta }: Tra
           { "h-44 w-44": featured, "h-32 w-32": !featured }
         )}
       >
-        {/* Artwork scales up inside the overflow-hidden frame on hover. */}
+        {/* Artwork scales up inside the overflow-hidden frame on hover.
+            Shared-element anchor (Phase 8): when the card's shelf declared a
+            destination, the artwork renders through a `motion.div` carrying the
+            SAME layoutId the destination list's first row uses, so navigating
+            morphs one artwork box from this pixel card into that row instead of
+            cross-fading two unrelated layouts. Absent destination ⇒ plain
+            <Artwork>, identical to before. The hover scale stays on this outer
+            span, so it never competes with framer's projection on the inner node. */}
         <span
           aria-hidden
           className="block h-full w-full transition-transform duration-[var(--dur-expressive)] ease-out group-hover:scale-[1.05]"
         >
-          <Artwork track={track} size="h-full w-full" />
+          {destinationId ? (
+            <motion.div layoutId={destinationId} transition={SPRING_MORPH} className="h-full w-full">
+              <Artwork track={track} size="h-full w-full" />
+            </motion.div>
+          ) : (
+            <Artwork track={track} size="h-full w-full" />
+          )}
         </span>
+
+        {/* Specular glare (Phase 8.5): a pointer-linked glass highlight over the
+            cover. Cheap by construction — one layer, two custom properties
+            written once per animation frame, paint only — and absent entirely on
+            touch and under reduced motion. Placed BEFORE the ring/overlays so it
+            lights the art and never the badges. */}
+        <SpecularGlare />
 
         {/* Sheen sweep across the card on hover/focus. */}
         <span className="sonic-sheen-overlay" aria-hidden />
@@ -181,7 +221,7 @@ export default function TrackCard({ track, onPlay, featured = false, meta }: Tra
         {/* Now-playing equalizer bars at the cover BOTTOM (F7). Pauses when
             paused. Backed by a scrim so the bars read over any artwork. */}
         {isCurrent && (
-          <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-4">
+          <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-[var(--art-foot)] to-transparent px-2 pb-1.5 pt-4">
             <EqualizerBars className="h-3.5 w-4" playing={isPlayingCurrent} />
           </span>
         )}
@@ -200,10 +240,10 @@ export default function TrackCard({ track, onPlay, featured = false, meta }: Tra
         <span
           aria-hidden
           className={cn(
-            "absolute inset-0 grid place-items-center bg-black/0 text-white transition-[opacity,background-color] duration-[var(--dur-standard)]",
+            "absolute inset-0 grid place-items-center bg-transparent text-[var(--art-scrim-text)] transition-[opacity,background-color] duration-[var(--dur-standard)]",
             {
               "opacity-100": !canHover,
-              "opacity-0 group-hover:bg-black/30 group-hover:opacity-100 group-focus-within:opacity-100":
+              "opacity-0 group-hover:bg-[var(--art-scrim-hover)] group-hover:opacity-100 group-focus-within:opacity-100":
                 canHover,
             }
           )}

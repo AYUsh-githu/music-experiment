@@ -74,7 +74,7 @@ export default function FirstRunHero({ trending, onPlaySingle, loading }: FirstR
   return (
     <section
       aria-labelledby="first-run-heading"
-      className="sonic-hero relative isolate overflow-hidden rounded-3xl border border-white/10"
+      className="sonic-hero relative isolate overflow-hidden rounded-3xl border border-border"
     >
       {/* Same aurora language as the main hero, with no per-slide tint: there is
           no "current" track yet, so it keeps the brand accent rather than
@@ -119,7 +119,7 @@ export default function FirstRunHero({ trending, onPlaySingle, loading }: FirstR
               {...magneticHandlers}
               onClick={() => haptics("tap")}
               className={cn(
-                "inline-flex h-12 items-center gap-2 rounded-full bg-accent px-6 text-sm font-semibold text-white",
+                "inline-flex h-12 items-center gap-2 rounded-full bg-accent px-6 text-sm font-semibold text-on-accent",
                 "shadow-lg shadow-accent/30 transition-[transform,opacity,background-color] duration-[var(--dur-micro)]",
                 "hover:bg-accent-2 active:scale-[0.97]",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
@@ -142,9 +142,9 @@ export default function FirstRunHero({ trending, onPlaySingle, loading }: FirstR
               disabled={!canSurprise}
               aria-label="Play a random trending track"
               className={cn(
-                "inline-flex h-12 items-center gap-2 rounded-full border border-white/20 bg-white/5 px-5 text-sm font-semibold text-text",
+                "inline-flex h-12 items-center gap-2 rounded-full border border-border bg-surface-2 px-5 text-sm font-semibold text-text",
                 "transition-[transform,opacity,background-color] duration-[var(--dur-micro)]",
-                "hover:bg-white/10 active:scale-[0.97]",
+                "hover:bg-border active:scale-[0.97]",
                 "disabled:cursor-not-allowed disabled:opacity-50",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
               )}
@@ -181,7 +181,7 @@ export default function FirstRunHero({ trending, onPlaySingle, loading }: FirstR
                 <div
                   key={cls}
                   className={cn(
-                    "absolute aspect-square overflow-hidden rounded-2xl border border-white/10 bg-surface-2 sonic-art-shadow",
+                    "absolute aspect-square overflow-hidden rounded-2xl border border-border bg-surface-2 sonic-art-shadow",
                     cls,
                   )}
                   style={
@@ -207,7 +207,7 @@ export default function FirstRunHero({ trending, onPlaySingle, loading }: FirstR
             {/* Empty slots until the chart arrives: keeps the poster's silhouette
                 stable so the copy beside it never jumps when the fetch lands. */}
             {poster.length === 0 && (
-              <div className="absolute inset-0 rounded-2xl border border-dashed border-white/10" />
+              <div className="absolute inset-0 rounded-2xl border border-dashed border-border" />
             )}
           </div>
         </div>

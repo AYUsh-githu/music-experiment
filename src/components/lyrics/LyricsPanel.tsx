@@ -91,10 +91,13 @@ function useReducedMotion(): boolean {
  * clock, or -1 before the first line. Lines arrive sorted (F15), so we can
  * break on the first future line instead of scanning the whole array.
  *
+ * Exported so the in-rail overlay (RailLyrics) computes the SAME active line
+ * from the same rule — two implementations would drift the moment either is
+ * touched, and the rail is meant to mirror the pane exactly.
  * WHY a plain function (not `use*`): it is called unconditionally during render
  * and holds no state; a `use` prefix would invite a conditional-hook mistake.
  */
-function activeIndexFor(lines: LyricLine[], timeSec: number): number {
+export function activeIndexFor(lines: LyricLine[], timeSec: number): number {
   if (lines.length === 0) return -1;
   const t = timeSec * 1000;
   let idx = -1;
@@ -297,7 +300,14 @@ export default function LyricsPanel({
                       // 44px min height per §4 touch-target rule; text left so
                       // the reading column stays stable as lines activate.
                       "block min-h-11 w-full origin-left cursor-pointer rounded-lg px-2 py-1.5 text-left transition-[transform,color]",
-                      isActive ? "bg-accent/15 text-accent" : "text-muted hover:text-text",
+                      // The active line carries the "sung" mark (Phase 8): a soft
+                      // accent-to-transparent wash plus a 2px accent rail, both
+                      // painted with background-image / inset box-shadow so the
+                      // line's BOX never changes and the column cannot jump as
+                      // playback moves through it.
+                      isActive
+                        ? "sonic-lyric-sung pl-3 text-accent"
+                        : "text-muted hover:text-text",
                     )}
                     // Transform-only emphasis. Reduced motion (and a paused
                     // player) keep the colour change but drop the scale entirely.
@@ -335,7 +345,7 @@ export default function LyricsPanel({
           <button
             type="button"
             onClick={resumeFollow}
-            className="pointer-events-auto flex h-11 items-center gap-2 rounded-full border border-border bg-surface px-4 text-xs font-semibold text-text shadow-lg shadow-black/40 transition-colors hover:bg-surface-2"
+            className="pointer-events-auto flex h-11 items-center gap-2 rounded-full border border-border bg-surface px-4 text-xs font-semibold text-text shadow-[var(--shadow-elev-3)] transition-colors hover:bg-surface-2"
           >
             <span aria-hidden>⤓</span>
             Resume sync

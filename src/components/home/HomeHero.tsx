@@ -36,6 +36,7 @@ import { DUR, EASE } from "@/lib/client/motion";
 import { cn } from "@/components/track/cn";
 import SplitText from "@/components/ui/SplitText";
 import EqualizerBars from "@/components/ui/EqualizerBars";
+import SpecularGlare from "@/components/player/SpecularGlare";
 import { Pause, Play, ChevronLeft, ChevronRight } from "@/components/ui/icons";
 
 /** How long each slide dwells before advancing. Long enough to read a title. */
@@ -226,7 +227,7 @@ export default function HomeHero({
           step(-1);
         }
       }}
-      className="sonic-hero relative isolate overflow-hidden rounded-3xl border border-white/10"
+      className="sonic-hero relative isolate overflow-hidden rounded-3xl border border-border"
     >
       {/* Tinted aurora: two stacked layers crossfading between slides. Both are
           pre-blurred static gradients (filter is never animated). */}
@@ -260,7 +261,7 @@ export default function HomeHero({
               }
               aria-current={isCurrent ? "true" : undefined}
               className={cn(
-                "inline-flex h-12 items-center gap-2 rounded-full bg-accent px-6 text-sm font-semibold text-white",
+                "inline-flex h-12 items-center gap-2 rounded-full bg-accent px-6 text-sm font-semibold text-on-accent",
                 "shadow-lg shadow-accent/30 transition-[transform,opacity,background-color] active:scale-[0.97] hover:bg-accent-2",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
                 { "hover:-translate-y-0.5": canHover },
@@ -302,9 +303,9 @@ export default function HomeHero({
                   // the padded hit area is not.
                   className="group relative flex h-11 flex-1 items-center focus-visible:outline-none"
                 >
-                  <span className="relative h-1 w-full overflow-hidden rounded-full bg-white/15">
+                  <span className="relative h-1 w-full overflow-hidden rounded-full bg-[var(--hero-seg-track)]">
                     <span
-                      className="absolute inset-0 origin-left rounded-full bg-white/90"
+                      className="absolute inset-0 origin-left rounded-full bg-[var(--hero-seg-fill)]"
                       style={{
                         transform: `scaleX(${i < active ? 1 : i > active ? 0 : 1})`,
                         // Only the ACTIVE segment carries the fill timer; the
@@ -333,8 +334,14 @@ export default function HomeHero({
             phone (220px floor) while refusing to scale past 420px on a large
             display, so the hero reads as a banner rather than a splash screen.
             `justify-self` centres it in its grid cell once capped. */}
-        <div className="relative order-first mx-auto w-full max-w-[clamp(220px,34vmin,420px)] lg:order-none lg:mx-0 lg:max-w-[clamp(220px,34vmin,420px)] lg:justify-self-end">
+        <div className="sonic-glare-host relative order-first mx-auto w-full max-w-[clamp(220px,34vmin,420px)] lg:order-none lg:mx-0 lg:max-w-[clamp(220px,34vmin,420px)] lg:justify-self-end">
           <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-surface-2 sonic-art-shadow">
+            {/* Specular glare (Phase 8.5): the same pointer-linked highlight the
+                shelf cards use, on the largest image in the app — where a glass
+                reflection is most convincing. Rendered LAST so it sits over the
+                slide images rather than under them; inert on touch, removed
+                under reduced motion, and it writes only two custom properties
+                once per animation frame. */}
             {/* Every slide is rendered and cross-faded by opacity: swapping
                 `src` would blank the tile mid-transition and cost a repaint. */}
             {slides.map((s, i) => (
@@ -349,6 +356,7 @@ export default function HomeHero({
                 style={{ opacity: i === active ? 1 : 0 }}
               />
             ))}
+            <SpecularGlare className="rounded-2xl" />
           </div>
 
           {slides.length > 1 && (
@@ -357,7 +365,7 @@ export default function HomeHero({
                 type="button"
                 onClick={() => step(-1)}
                 aria-label="Previous featured track"
-                className="absolute left-2 top-1/2 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-opacity hover:bg-black/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 sm:flex"
+                className="absolute left-2 top-1/2 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--art-scrim)] text-[var(--art-scrim-text)] backdrop-blur-sm transition-opacity hover:bg-[var(--art-scrim-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 sm:flex"
               >
                 <ChevronLeft className="h-5 w-5" />
               </button>
@@ -365,7 +373,7 @@ export default function HomeHero({
                 type="button"
                 onClick={() => step(1)}
                 aria-label="Next featured track"
-                className="absolute right-2 top-1/2 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-opacity hover:bg-black/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 sm:flex"
+                className="absolute right-2 top-1/2 hidden h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--art-scrim)] text-[var(--art-scrim-text)] backdrop-blur-sm transition-opacity hover:bg-[var(--art-scrim-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 sm:flex"
               >
                 <ChevronRight className="h-5 w-5" />
               </button>

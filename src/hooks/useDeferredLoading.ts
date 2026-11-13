@@ -27,6 +27,16 @@ export function useDeferredLoading(
   // Handle for the hold-open timer that fires after `minDisplay`.
   const holdTimer = useRef<number | null>(null);
 
+  // WHY a dedicated unmount cleanup: a hold-open timer that outlives the
+  // component would call setState on an unmounted tree and leak.
+  useEffect(
+    () => () => {
+      if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
+      holdTimer.current = null;
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!loading) {
       // Loading finished. If we never showed it, nothing to do.
@@ -40,11 +50,19 @@ export function useDeferredLoading(
         // Keep it visible until the minimum display window elapses.
         if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
         holdTimer.current = window.setTimeout(() => {
+          holdTimer.current = null;
           setShow(false);
           shownAt.current = null;
         }, remaining);
       }
       return;
+    }
+
+    // Loading resumed. WHY cancel a pending hold: that timer would hide the
+    // skeleton mid-load. Clearing it lets the reveal logic below own the state.
+    if (holdTimer.current !== null) {
+      window.clearTimeout(holdTimer.current);
+      holdTimer.current = null;
     }
 
     // Still loading: reveal only after `delay` ms of continuous loading.

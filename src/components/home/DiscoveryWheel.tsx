@@ -26,7 +26,7 @@
  * the spin entirely and reveals the result immediately.
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Track } from "@/lib/types";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { DUR, EASE } from "@/lib/client/motion";
@@ -55,6 +55,16 @@ export default function DiscoveryWheel({ tracks, onPlay }: DiscoveryWheelProps) 
   // Holds the pending timer so a second spin (or unmount) cannot leave a stray
   // callback that plays a track after the user changed their mind.
   const timerRef = useRef<number | null>(null);
+
+  // WHY: without this, navigating away inside the SPIN_MS window let the timer
+  // fire afterwards and play a track the user had already left behind.
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    },
+    [],
+  );
 
   // Deduplicate by id: a track that is both recently played AND trending must
   // not get double the odds. Stable order keeps the result reproducible per
@@ -149,7 +159,7 @@ export default function DiscoveryWheel({ tracks, onPlay }: DiscoveryWheelProps) 
               transform: `rotate(${rotation}deg)`,
               transition: spinning
                 ? `transform ${SPIN_MS}ms cubic-bezier(0.12, 0.86, 0.16, 1)`
-                : `transform ${DUR.quick}ms ${EASE.out}`,
+                : `transform ${DUR.quick * 1000}ms cubic-bezier(${EASE.out.join(",")})`,
               willChange: "transform",
             }}
           />
@@ -165,7 +175,7 @@ export default function DiscoveryWheel({ tracks, onPlay }: DiscoveryWheelProps) 
             type="button"
             onClick={spin}
             disabled={!canSpin}
-            className="inline-flex min-h-11 items-center gap-2 rounded-full bg-accent px-5 text-sm font-semibold text-white transition-transform duration-[var(--dur-micro)] active:scale-[0.97] disabled:opacity-50"
+            className="inline-flex min-h-11 items-center gap-2 rounded-full bg-accent px-5 text-sm font-semibold text-on-accent transition-transform duration-[var(--dur-micro)] active:scale-[0.97] disabled:opacity-50"
           >
             <Sparkle className="h-4 w-4" aria-hidden />
             {spinning ? "Spinning…" : "Surprise me"}

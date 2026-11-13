@@ -53,6 +53,7 @@ import {
   type Playlist,
 } from "@/lib/client/db";
 import { DUR } from "@/lib/client/motion";
+import { toast } from "@/lib/client/toast";
 import { useFocusTrap } from "@/lib/client/useFocusTrap";
 import { MoreHorizontal } from "@/components/ui/icons";
 import { cn } from "@/components/track/cn";
@@ -125,7 +126,7 @@ export default function TrackContextMenu({
   showTrigger = true,
   pressSurfaceRef,
 }: TrackContextMenuProps) {
-  const { addToQueue, playNext } = usePlayer();
+  const { addToQueue, playNext, removeFromQueue, queue } = usePlayer();
   const pathname = usePathname();
 
   const [open, setOpen] = useState(false);
@@ -398,6 +399,23 @@ export default function TrackContextMenu({
     setNewName("");
   };
 
+  /**
+   * Index of this track's LAST occurrence in the queue.
+   *
+   * WHY last: "Add to queue" always appends, so the newest copy of a duplicate
+   * is at the end — undoing must remove the row the user just made, never an
+   * earlier copy they queued on purpose. -1 (the row is already gone, or the
+   * queue was replaced by a fresh play) is passed straight through:
+   * REMOVE_FROM_QUEUE ignores an out-of-range index, so the undo degrades to a
+   * no-op instead of deleting a neighbour.
+   */
+  const removeIndexFor = (t: Track): number => {
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (queue[i]?.id === t.id) return i;
+    }
+    return -1;
+  };
+
   /** Toggle favorite; keeps the menu open so the pressed state is visible. */
   const handleToggleFavorite = async () => {
     try {
@@ -487,7 +505,7 @@ export default function TrackContextMenu({
             transition={{ duration: DUR.instant }}
             onKeyDown={onMenuKeyDown}
             onMouseDown={(e) => e.stopPropagation()}
-            className="fixed z-[60] min-w-56 rounded-xl border border-border bg-surface py-1.5 shadow-2xl shadow-black/50"
+            className="fixed z-[60] min-w-56 rounded-xl border border-border bg-surface py-1.5 shadow-[var(--shadow-elev-4)]"
             style={{
               // Placement is resolved by the layout effect above; until it runs
               // the menu is parked offscreen so the un-measured frame never
@@ -516,7 +534,24 @@ export default function TrackContextMenu({
                 <MenuItem withChevron onClick={() => { setSubmenu("playlists"); void loadPlaylists(); }}>
                   Add to playlist
                 </MenuItem>
-                <MenuItem onClick={() => run(() => (onAddToQueue ? onAddToQueue() : addToQueue(track)))}>
+                <MenuItem
+                  onClick={() =>
+                    run(() => {
+                      if (onAddToQueue) onAddToQueue();
+                      else addToQueue(track);
+                      // Queueing is otherwise silent: the row leaves the screen
+                      // and the queue lives in a drawer nobody is looking at, so
+                      // without this the action has no visible result. The undo
+                      // re-resolves the track's index at PRESS time — an index
+                      // captured now would point at the wrong row if the queue
+                      // advanced in the meantime.
+                      toast.queued(`${track.title} added to queue`, {
+                        label: toast.ACTION_LABEL,
+                        onAction: () => removeFromQueue(removeIndexFor(track)),
+                      });
+                    })
+                  }
+                >
                   Add to queue
                 </MenuItem>
                 <MenuItem onClick={() => run(() => (onPlayNext ? onPlayNext() : playNext(track)))}>
@@ -708,7 +743,7 @@ function PlaylistSubmenu({
             <button
               type="submit"
               disabled={!newName.trim()}
-              className="inline-flex min-h-11 items-center rounded-md bg-accent px-3 text-xs font-semibold text-white transition-opacity disabled:opacity-40"
+              className="inline-flex min-h-11 items-center rounded-md bg-accent px-3 text-xs font-semibold text-on-accent transition-opacity disabled:opacity-40"
             >
               Create
             </button>

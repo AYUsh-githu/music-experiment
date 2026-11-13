@@ -1121,3 +1121,260 @@ resolution fails. Unresolved and outside this pass — the backend is frozen.
 Stream resolution is the blocker for any end-to-end playback verification
 (PO-Token on YouTube, thin iTunes preview coverage). That needs a decision, not
 a patch — it is backend, and the freeze is still in force.
+
+## Phase 8 — Catalog review + audio-reactive surface pass (frontend-only) — gates PASS
+
+Audited the v4.0 effects catalog (~590 families) against what Sonic already has
+and split it three ways: already shipped, worth adding, rejected with a reason.
+The written review is `docs/frontend-effects-review.md`; this entry is the build
+log for the twelve additions.
+
+### The constraint that shaped everything
+No AudioContext / AnalyserNode / MediaElementSource. Attaching a media source to
+the shared, cross-origin `<audio>` can silence playback (already documented on
+HomeHero and LyricsPanel). So every "audio-reactive" effect here is derived from
+the **playhead clock**, which is what a progress waveform actually needs.
+
+`lib/client/useTrackPosition.ts` finds the one shared element via
+`audio[data-sonic-audio]` and only ever READS `currentTime` / `duration` /
+`paused`. PlayerContext gained exactly one attribute on that element
+(`data-sonic-audio=""`) — additive-only, no playback line touched.
+
+### Built
+1. **SeekWaveform** (`components/player/SeekWaveform.tsx`) — canvas bar field,
+   DPR-correct, click/drag/arrow-key seeking, `role="slider"`, `aria-valuenow`
+   written once per whole percent (never per frame). The rAF loop runs only while
+   playing AND the tab is visible AND (read from a ref inside the tick) on screen.
+2. **DecodeStrip** — live codec/format/rate/bitrate/clock row under the full
+   player's title. Values are written to `textContent` on refs, never setState.
+   The codec class and sample rate come from the player's real `isPreview` flag,
+   so a 30 s preview never claims to be a lossless 44.1 kHz stream.
+3. **ReactiveArtworkFrame** — two clipped copies of the cover drifting in
+   opposite directions (transform only). Omitted entirely under reduced motion;
+   frozen in place while paused.
+4. **Liquid-fill headline** — `.sonic-liquid-type` on the full-player title, with
+   `data-playing` forwarding added to Marquee so the sheen pauses with the track.
+5. **Live lyrics mark** — `.sonic-lyric-sung` on the active line: background
+   wash + inset accent rail, both paint-only, so the line's box never changes and
+   the reading column cannot jump as playback moves through it.
+6. **In-rail lyrics overlay** (`RailLyrics` + `NowPlayingRail`) — the album art
+   in the desktop rail becomes the lyrics surface, YT-Music style. THE IMPORTANT
+   PART: the Shell sits ABOVE PlayerProvider and must not call `usePlayer()` (that
+   broke the static /_not-found prerender once already). So the player publishes a
+   *summary* outward through the existing one-way store (`playState.ts` gained
+   `NowPlayingSummary`), and the rail's "open player" request travels back as a
+   `sonic:open-player` event handled by `OpenPlayerBridge` inside the provider.
+7. **LyricsProvider** — the `/api/lyrics` fetch, generation guard and cache moved
+   out of FullPlayer into ONE provider so the pane and the rail overlay cannot
+   disagree about which lines belong to which track. The request itself is a
+   verbatim move (same params, same key); FullPlayer now just consumes it.
+8. **Undo toast** — `toast.ts` gained an optional `action`, a 7 s undo lifespan,
+   and the Toaster renders a real 44px button (awaited, so a failed restore keeps
+   its message on screen). Library playlist delete now offers Undo, implemented as
+   create-then-add from data we already held — no new storage path, no tombstone.
+9. **Optical hi-DPI canvas** — `prepareHiDpiCanvas` (DPR ≤ 2, resize only when the
+   backing store actually moved).
+10. **Big-title scroll collapse** — `ScrollReactivity` publishes `--sonic-scroll`
+    and `--sonic-scroll-collapse` on `:root` from ONE listener; the route heroes'
+    `.sonic-hero-title` collapses with them and a hairline rule draws under it.
+11. **Palette-morphing aurora** — the same published progress hue-rotates the
+    existing blobs by 24°.
+12. **Shelf → list continuity** — Home shelf cards claim
+    `layoutId={shelf-${prefix}-${trackId}}`; the destination's first row re-claims
+    it, so "Show all" morphs one artwork box instead of cross-fading two layouts.
+
+### Decisions worth recording
+- **`useScrollProgress` deliberately NOT used.** The collapse + aurora need a
+  per-frame value, not React state. `ScrollReactivity` writes CSS custom
+  properties instead, so scrolling never re-renders a subtree. The old hook stays
+  in the tree unused rather than being deleted (it is a published primitive).
+- **font-size, not transform, for the title collapse.** A transform would scale
+  the glyphs but leave the layout box at full height — a hole under the heading.
+- **The `sonic-lyric-sung` rail is an inset box-shadow**, not a border: a border
+  would change the box on the active line only and shuffle the column.
+- **Nothing was rejected for lack of time**, only for fit: cursor trails,
+  mix-blend cursors, flow fields, matrix rain, three.js/WebGL, Lenis, brand
+  preloaders, confetti, gacha and generative UI are all out (see the review doc).
+
+### Gates
+`npx tsc --noEmit` exit 0 · `npm run lint` exit 0, 0 warnings · `npm run build`
+✓ compiled, 13/13 static pages (only the pre-existing frozen `spawn.ts` tracing
+warning) · frozen diff (`src/lib/server`, `src/app/api`, `scripts`, `bin`,
+`next.config.ts`, `tsconfig.json`, `package.json`) **empty**.
+
+### Live smoke (prod server, port 3100)
+`/`, `/search`, `/library`, `/settings` → **200**; `/api/trending` → 200;
+`/api/search?q=lofi` → 200; `/api/lyrics?title=…` → 200. SSR carries
+`sonic-hero-title` on /library and `sonic-hero-title-rule` on /settings. No
+non-YOUTUBEJS errors in the server log. Screenshots re-captured at 360 / 1280 /
+1920 into `shots/after/` with headless Chrome.
+
+`/api/stream` still returns **503 NO_SOURCE** — unchanged from Phase 7 and
+backend-side (YouTube PO Token + thin iTunes preview coverage). Playback remains
+unverifiable end-to-end until that is decided; everything above is verified to
+render and compile, not to play.
+
+### Next step
+Two things are now blocked on the same decision rather than on more frontend
+work: (a) live stream resolution, so the waveform / decode strip / reactive
+frame can be seen against real audio; (b) a manual pass on the rail overlay with
+a track loaded, since a headless capture cannot start playback.
+
+## Phase 8.5 — Living details: interaction depth pass (frontend-only) — gates PASS
+
+Second pass over the effects catalog. Phase 8 added twelve surfaces; this pass went
+after what was still MISSING rather than more of what already existed — and it
+began by fixing an archetype that was wrong.
+
+### The archetype that was wrong
+`TrackCardRow.updateEdges` wrote `mask-image` onto the scroller from **every
+scroll event**. That invalidates paint on the very element the compositor is
+moving — exactly the kind of main-thread work that turns a trackpad swipe into a
+stutter on a mid-range phone. Replaced with `lib/client/useShelfEdges.ts`: refs
+only, three data attributes (`data-edge-left`, `data-edge-right`,
+`data-scrolling`) flipped **only when they actually change**, and four static
+masks in CSS selected by those attributes. A drag now costs zero style
+recalculation, and the fade exists only while the shelf is moving — so a shelf at
+rest is never half-faded and a card's hover lift is never clipped by a mask nobody
+is looking at. The chevron state kept its render (it is a real enabled/disabled
+flip, at most twice per traversal).
+
+### Built
+1. **Kinetic headline** (`lib/client/useKineticTitle.ts`) — the track title lights
+   up as it is sung: one custom property (`--sonic-sung`) places a travelling band
+   from the real playhead, and two data attributes per word flip when the playhead
+   crosses them. Two things worth recording:
+   - The sweep is carried by `background-position`, **not** `transform`, because
+     the Marquee already owns `transform` for its scroll loop; a second writer on
+     the same node would be rebuilt by whichever wrote last.
+   - The hook returns a **bare ref object**, not `{ref, words}`. Destructuring a
+     ref off a hook's return and passing it to `ref=` is what the
+     `react-hooks/refs` rule forbids, and the rule is right — it cannot tell an
+     attached ref from a read one. Returning the ref itself keeps the call site
+     idiomatic and lint-clean. Word spans come from `splitTitleWords(title)` in the
+     caller, which is pure.
+2. **SongStatusLine** — album + rounded length under the full player's title, from
+   `Track` fields the surface already held and never showed. It states no genre, no
+   label and **no year**, because `Track` has none; the first draft derived a
+   decade from a year field that does not exist, and it was cut rather than faked.
+3. **SpecularGlare** — a pointer-linked sheen over shelf cards and the hero
+   artwork. Writes two custom properties once per animation frame,
+   `mix-blend-mode: screen`, hover-capable pointers only, removed entirely under
+   reduced motion. Placed *after* the hero's slide images (so it is over them) and
+   *before* the card's ring/badges (so it lights the art, never the badges).
+4. **QueueFilmstrip** — real covers for the next four tracks in the mini bar, each
+   a "play this one" target, one roving tab stop for the row. Self-hides when
+   nothing follows, and below `sm` where the bar has no room.
+5. **RouteWash** — a 400 ms light sweep on navigation, keyed on the pathname so
+   it replays per route and never on a re-render. Not a loading indicator: it does
+   not wait for data and implies no progress.
+6. **Nav pill sheen** — a slow travelling highlight on the active sidebar pill, so
+   the current section stays legible in peripheral vision with no extra DOM.
+7. **RailLyrics honesty fix** — the footer said "Open player ↗" even when the full
+   player was already open (a guaranteed no-op). It now shows "Next →" in that
+   state, calling the existing `next()`. And it offers "Next →" alongside the link
+   otherwise, because the rail shows words, not progress — there is nothing there
+   to restart.
+8. **Playback-mode channel** — `playState.ts` gained `PlaybackMode`
+   (repeat + shuffle) on its own subscription, published by `PlayStateSync`. On its
+   own channel so flipping shuffle repaints one caption line and not the cover. The
+   rail renders "Shuffle · Repeat all" only when a mode is actually on, so a
+   default session keeps its exact height.
+9. **Queue-add undo** — "Add to queue" was silent: the row leaves the screen and
+   the queue lives in a drawer nobody is looking at. The context menu now toasts
+   with Undo, and the undo re-resolves the track's index **at press time** (last
+   occurrence, since add always appends) instead of capturing a stale index.
+
+### Decisions worth recording
+- **`data-scrolling` is not decoration.** It is the difference between a mask that
+  is always on (clipping the first card's hover lift) and one that exists only in
+  the moment the user is looking for it.
+- **The kinetic headline degrades to plain text under reduced motion**, not to a
+  frozen sweep: `background-clip: text` with a parked gradient renders at low
+  contrast, which is worse than no effect.
+- **No second analytics tap.** Every "audio-reactive" effect here still reads the
+  playhead clock. The AnalyserNode hazard is unchanged and unworked-around.
+- **The glare is `mix-blend-mode`, so the tiles must not set
+  `isolation: isolate`.** Documented in the CSS, because that one property would
+  silently flatten it.
+
+### Gates
+`npx tsc --noEmit` exit 0 · `npm run lint` exit 0, 0 warnings (two real rule
+violations were fixed, not silenced) · `npm run build` ✓ compiled, 13/13 static
+pages, only the pre-existing frozen `spawn.ts` tracing warning · frozen diff
+(`src/lib/server`, `src/app/api`, `scripts`, `bin`, `next.config.ts`,
+`tsconfig.json`, `package.json`) **empty**.
+
+### Live smoke (prod server, port 3101)
+`/`, `/search`, `/library`, `/settings` → **200**. Headless Chrome console shows no
+application errors, only browser-internal noise. `sonic-route-wash` is in the SSR
+DOM on every route, `sonic-hero-title` on /search, `data-shelf="ready"` on Home's
+trending shelf. Screenshots captured at 1280×900 for all four routes and visually
+checked.
+
+One honest gap: the shelf edge attributes (`data-edge-*`) are written after mount
+and did not appear in a `--dump-dom` snapshot taken before the first animation
+frame; the code path is exercised by the observer, but it has not been confirmed in
+a live scroller. Worth one manual drag on a real trackpad.
+
+`/api/stream` still returns **503 NO_SOURCE** (unchanged, backend-side). So the
+kinetic headline, decode strip, waveform and reactive frame are verified to render
+and compile — still not to play.
+
+### Next step
+Same two blockers as Phase 8, now with one more thing behind them: (a) live stream
+resolution, so the playhead-driven effects can be seen against real audio; (b) a
+manual interaction pass on the rail overlay and a shelf drag.
+---
+
+## Phase 9 — A real two-theme system (retiring black + violet)
+
+**Question asked:** drop the black-and-violet identity and replace it with two
+attractive, well-blended palettes — one dark, one light.
+
+**What shipped**
+
+1. **Two complete palettes in `globals.css`.** Dark is a cool slate with a mint
+   cyan accent (`#0c1014` bg, `#2dd4bf` accent); light is warm paper with a deep
+   teal accent (`#faf7f2` bg, `#0f766e` accent). Both blocks sit on plain `:root`
+   (0,1,0), light first then dark under `:root[data-theme="dark"]`, so Tailwind's
+   `.dark` variant (0,2,0) still wins in both themes — which is correct for
+   surfaces over photographic artwork, where "dark" means *contrast*, not theme.
+2. **A new token: `--on-accent`.** The dark mint is a light colour that white text
+   cannot sit on (1.6:1). Every `text-white` on an `bg-accent` fill became
+   `text-on-accent`, so foreground/background pairs are now measured, not assumed.
+3. **Theme machinery.** `src/lib/client/theme.ts` (resolution rules, storage key,
+   theme colours), `src/components/theme/ThemeScript.tsx` (blocking `<head>`
+   script that sets `data-theme`, the `dark` class, `color-scheme` and the
+   theme-color meta before first paint — no cookie, so routes stay static), and a
+   `theme` field in the settings store with cross-tab sync. `resolveTheme` is
+   serialised into the boot script with `.toString()`, so boot and store cannot
+   drift apart into a flash.
+4. **A Theme row in Settings** (`Sparkle` icon, Dark | Light). The segmented
+   control was extracted to `src/components/ui/Segmented.tsx` rather than copied a
+   third time.
+5. **~66 hardcoded `black`/`white` utilities swept across 24 files.** Page-surface
+   shadows became elevation tokens; scrims became `--scrim`; artwork-overlay
+   chrome (play buttons, badges, footers) became theme-INDEPENDENT `--art-*`
+   tokens, because album art can be any brightness in any theme. Artwork-derived
+   tints now read the live `--accent` at runtime (`readAccentRgb()`) in three
+   places instead of hardcoding violet.
+
+**Verification**
+
+- Contrast measured numerically (WCAG relative luminance) and the numbers in the
+  CSS comments were rewritten to the measured values: light 16.04 / 5.76 / 5.12 /
+  5.47, dark 16.92 / 7.31 / 10.26 / 10.27.
+- SSR HTML: `<html lang="en" data-theme="dark">`, `sonic-theme-boot` present, two
+  media-scoped `theme-color` metas (`#0c1014` / `#faf7f2`).
+- CDP probe in headless Chrome, both themes across all four routes: computed
+  `--bg`, `--accent`, `--on-accent`, `--text`, blend token and the rewritten meta
+  all flip correctly with `localStorage` seeded either way.
+- `npx tsc --noEmit` 0 - `npm run lint` clean - `npm run build` 13/13 static
+  pages, only the pre-existing frozen `spawn.ts` tracing warning.
+- Frozen diff (`src/lib/server`, `src/app/api`, `scripts`, `bin`,
+  `next.config.ts`, `tsconfig.json`, `package.json`) **empty**.
+
+**Next step:** unchanged — `/api/stream` still answers 503 NO_SOURCE, so the
+playhead-driven effects remain renderable but not playable. Everything theme-side
+is now testable by eye: Settings -> Theme.

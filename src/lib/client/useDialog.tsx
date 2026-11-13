@@ -68,7 +68,7 @@ type DialogRequest = PromptRequest | ConfirmRequest;
 const CANCEL_CLASS =
   "h-11 rounded-lg border border-border px-4 text-sm font-semibold text-text transition-colors hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent";
 const CONFIRM_CLASS =
-  "h-11 rounded-lg px-4 text-sm font-semibold text-white transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40 disabled:hover:bg-accent";
+  "h-11 rounded-lg px-4 text-sm font-semibold text-on-accent transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40 disabled:hover:bg-accent";
 
 /* -------------------------------------------------------------------------- */
 /* API                                                                         */

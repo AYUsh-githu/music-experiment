@@ -45,9 +45,51 @@ interface MarqueeProps {
   className?: string;
   /** Round-trip duration for one full loop; longer text can take longer. */
   durationSec?: number;
+  /**
+   * Forwarded to the wrapper as `data-playing`. The liquid-fill headline in the
+   * full player uses it to pause its sheen while the track is paused; when the
+   * attribute is absent the CSS selector simply never matches, so every other
+   * caller is unaffected.
+   */
+  "data-playing"?: boolean;
+  /**
+   * Optional word splitter (Phase 8.5). When provided, each word of the text is
+   * rendered in its own span carrying `data-sonic-word`, which the kinetic
+   * headline addresses for its per-word light. The splitter returns `[]` for
+   * text that should stay as one node, and the behaviour then falls back to the
+   * plain rendering below — so a caller that does not pass this prop sees
+   * byte-identical markup to before.
+   */
+  wordSpans?: string[];
 }
 
-export default function Marquee({ text, className = "text-sm", durationSec = 20 }: MarqueeProps) {
+/**
+ * Render a run of word spans (or the plain text) carrying the `data-sonic-word`
+ * hook the kinetic headline addresses. Applied to EVERY copy of the text so the
+ * measurement and the accessible string stay identical to the plain rendering.
+ */
+function WordRun({ text, words }: { text: string; words?: string[] }) {
+  if (!words || words.length === 0) return <>{text}</>;
+  return (
+    <>
+      {words.map((word, i) => (
+        // Keyed by position: the list is positional, and two identical words
+        // ("no no no") must not collide on text alone.
+        <span key={i} data-sonic-word={i} className="sonic-kinetic-word">
+          {word}
+        </span>
+      ))}
+    </>
+  );
+}
+
+export default function Marquee({
+  text,
+  className = "text-sm",
+  durationSec = 20,
+  "data-playing": dataPlaying,
+  wordSpans,
+}: MarqueeProps) {
   // Overflowing == a single copy of the text is wider than the visible box.
   const [overflowing, setOverflowing] = useState(false);
   const wrapperRef = useRef<HTMLSpanElement>(null);
@@ -91,6 +133,7 @@ export default function Marquee({ text, className = "text-sm", durationSec = 20 
       // `overflow-hidden` makes it the clipping/measuring box; the title keeps
       // the untruncated text one hover away.
       title={text}
+      data-playing={dataPlaying === undefined ? undefined : String(dataPlaying)}
       className={cn("block min-w-0 overflow-hidden whitespace-nowrap", className)}
     >
       {overflowing ? (
@@ -100,15 +143,19 @@ export default function Marquee({ text, className = "text-sm", durationSec = 20 
           className="sonic-marquee group-hover/marquee:[animation-play-state:paused] group-focus-within/marquee:[animation-play-state:paused] inline-flex w-max whitespace-nowrap will-change-transform"
           style={{ animationDuration: `${durationSec}s` }}
         >
-          <span className="shrink-0 pr-10">{text}</span>
+          <span className="shrink-0 pr-10">
+            <WordRun text={text} words={wordSpans} />
+          </span>
           <span className="invisible shrink-0 pr-10" aria-hidden>
-            {text}
+            <WordRun text={text} words={wordSpans} />
           </span>
         </span>
       ) : (
         // Fits: plain, unclipped, non-animating text. `w-max` keeps it on one
         // line so the wrapper's scrollWidth stays equal to the text width.
-        <span className="block w-max">{text}</span>
+        <span className="block w-max">
+          <WordRun text={text} words={wordSpans} />
+        </span>
       )}
     </span>
   );

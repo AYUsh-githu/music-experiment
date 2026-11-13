@@ -190,7 +190,7 @@ function SectionErrorState({ onRetry }: { onRetry: () => void }) {
         <button
           type="button"
           onClick={onRetry}
-          className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-white transition-colors hover:bg-accent-2 active:scale-[0.98]"
+          className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2 active:scale-[0.98]"
         >
           Try again
         </button>
@@ -260,7 +260,7 @@ function ActionRow({
         "transition-[background-color,transform] duration-[var(--dur-micro)] active:scale-[0.98]",
         // A white wash (not flat bg-surface-2) so the hover state reads over any
         // artwork-neutral surface — matches TrackRow exactly.
-        "hover:bg-white/[0.06]",
+        "hover:bg-surface-2",
       )}
     >
       {/* Index / now-playing equalizer. Fixed width — no layout shift (F7). */}
@@ -384,7 +384,7 @@ function PlaylistMosaic({ tracks, name }: { tracks: Track[]; name: string }) {
     return (
       <div
         aria-hidden
-        className="grid aspect-square w-full place-items-center rounded-lg bg-gradient-to-br from-accent to-accent-2 text-2xl font-bold text-white"
+        className="grid aspect-square w-full place-items-center rounded-lg bg-gradient-to-br from-accent to-accent-2 text-2xl font-bold text-on-accent"
       >
         {initial}
       </div>
@@ -454,7 +454,7 @@ function PlaylistCard({
       <span
         aria-hidden
         className={cn(
-          "pointer-events-none absolute -inset-0.5 -z-10 rounded-xl opacity-0 shadow-xl shadow-black/50",
+          "pointer-events-none absolute -inset-0.5 -z-10 rounded-xl opacity-0 shadow-xl shadow-[var(--shadow-elev-3)]",
           "transition-opacity duration-[var(--dur-standard)] ease-out",
           canHover && "group-hover:opacity-100",
         )}
@@ -481,7 +481,7 @@ function PlaylistCard({
             <span
               aria-hidden
               className={cn(
-                "pointer-events-none absolute bottom-2 right-2 grid h-10 w-10 place-items-center rounded-full bg-accent text-white shadow-lg",
+                "pointer-events-none absolute bottom-2 right-2 grid h-10 w-10 place-items-center rounded-full bg-accent text-on-accent shadow-lg",
                 "scale-75 opacity-0 transition-[opacity,transform] duration-[var(--dur-standard)] ease-out",
                 "group-hover:scale-100 group-hover:opacity-100",
               )}
@@ -783,7 +783,31 @@ export default function LibraryPage() {
         // keep rendering an expanded shell for an id that no longer exists.
         setExpandedId((prev) => (prev === playlist.id ? null : prev));
         await loadPlaylists();
-        toast.success(`Playlist “${playlist.name}” deleted`);
+        // Undo (Phase 8). The ONLY copies of this playlist are an id and its
+        // name here plus the tracks array we already held, so a restore is a
+        // plain create-then-add — no new storage path, no schema change, no
+        // tombstone table to garbage-collect later. Undoing twice is harmless:
+        // the second run creates a playlist in a list the user can see and
+        // delete again.
+        const { name, tracks } = playlist;
+        toast.undo(`Playlist “${name}” deleted`, {
+          label: "Undo",
+          onAction: async () => {
+            try {
+              const restored = await createPlaylist(name);
+              for (const track of tracks) {
+                await addToPlaylist(restored.id, track);
+              }
+              await loadPlaylists();
+              toast.success(`Playlist “${name}” restored`);
+            } catch (err) {
+              console.warn("[library] restore playlist failed:", err);
+              // Say so plainly — a silent failure would leave the user believing
+              // their playlist is back.
+              toast.error("Couldn't restore that playlist.");
+            }
+          },
+        });
       });
     },
     [exclusive, loadPlaylists, dialog]
@@ -994,7 +1018,7 @@ export default function LibraryPage() {
               action={
                 <Link
                   href="/search"
-                  className="inline-flex h-11 items-center rounded-lg bg-accent px-6 text-sm font-semibold text-white transition-colors hover:bg-accent-2"
+                  className="inline-flex h-11 items-center rounded-lg bg-accent px-6 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2"
                 >
                   Find songs
                 </Link>
@@ -1036,7 +1060,7 @@ export default function LibraryPage() {
                 // (the toast confirms it; the pop makes the button feel it).
                 key={celebrate ? "pop" : "still"}
                 className={cn(
-                  "h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-white transition-colors hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent",
+                  "h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent",
                   celebrate && "sonic-fab-pop"
                 )}
               >
@@ -1136,7 +1160,7 @@ export default function LibraryPage() {
                               onClick={() => requestPlayQueue(playlist.tracks, 0)}
                               disabled={playlist.tracks.length === 0}
                               aria-label={`Play ${playlist.name}`}
-                              className="inline-flex h-11 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-white transition-colors hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent"
+                              className="inline-flex h-11 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent"
                             >
                               <Play className="h-3.5 w-3.5" aria-hidden />
                               Play
@@ -1242,7 +1266,7 @@ export default function LibraryPage() {
                                     <button
                                       type="button"
                                       onClick={() => handleAddToPlaylist(playlist.id, track)}
-                                      className="h-11 shrink-0 rounded-lg bg-accent px-4 text-xs font-semibold text-white transition-colors hover:bg-accent-2"
+                                      className="h-11 shrink-0 rounded-lg bg-accent px-4 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-2"
                                     >
                                       Add
                                     </button>
@@ -1296,7 +1320,7 @@ export default function LibraryPage() {
               action={
                 <Link
                   href="/search"
-                  className="inline-flex h-11 items-center rounded-lg bg-accent px-6 text-sm font-semibold text-white transition-colors hover:bg-accent-2"
+                  className="inline-flex h-11 items-center rounded-lg bg-accent px-6 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2"
                 >
                   Find songs
                 </Link>
@@ -1315,6 +1339,11 @@ export default function LibraryPage() {
                     track={track}
                     index={index}
                     meta={historyMetas[index] ?? null}
+                    // Phase 8 continuity: the first history row re-claims the
+                    // layoutId the Home "Recently played" shelf's first card
+                    // claimed, so "Show all" morphs that artwork instead of
+                    // cross-fading. Only row 0 — a duplicate layoutId throws.
+                    layoutId={index === 0 ? `shelf-history-${track.id}` : undefined}
                     onPlay={(t, i) => requestPlayQueue(historyTracks, i)}
                   />
                 </li>

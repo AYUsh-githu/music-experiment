@@ -27,7 +27,9 @@
  */
 
 import { useRef } from "react";
+import { motion } from "framer-motion";
 import type { Track } from "@/lib/types";
+import { SPRING_MORPH } from "@/lib/client/motion";
 import { usePlayer } from "@/lib/client/PlayerContext";
 import { useCanHover } from "@/hooks/useCanHover";
 import { useRipple } from "@/hooks/useRipple";
@@ -49,6 +51,17 @@ interface TrackRowProps {
    * every existing consumer's markup is unchanged.
    */
   meta?: string | null;
+  /**
+   * Shared-element anchor (Phase 8). When set, the row's artwork is a
+   * `motion.img` with this `layoutId`, so framer can project the artwork box
+   * between this row and the Home shelf card it was reached from.
+   *
+   * WHY the artwork and not the row: the card's ARTWORK is the element that
+   * visually corresponds across the two layouts; morphing the whole row (which
+   * has an entirely different box and internal structure) would smear the text
+   * and controls. Unset ⇒ the plain <Artwork> renders, byte-identical to before.
+   */
+  layoutId?: string;
 }
 
 /** Seconds -> "m:ss" (273 -> "4:33"). Tolerates missing/bad data. */
@@ -80,7 +93,7 @@ function PauseIcon() {
   );
 }
 
-export default function TrackRow({ track, onPlay, index, meta }: TrackRowProps) {
+export default function TrackRow({ track, onPlay, index, meta, layoutId }: TrackRowProps) {
   const { currentTrack, playing, togglePlay } = usePlayer();
   const isCurrent = currentTrack?.id === track.id;
   const isPlayingCurrent = isCurrent && playing;
@@ -130,7 +143,7 @@ export default function TrackRow({ track, onPlay, index, meta }: TrackRowProps) 
         // WS2 plan 1.5: a white wash instead of the flat bg-surface-2 so the
         // hover state reads on ANY artwork-neutral surface, not only the one
         // surface-2 was tuned against.
-        "hover:bg-white/[0.06] active:scale-[0.98]"
+        "hover:bg-surface-2 active:scale-[0.98]"
       )}
     >
       {/* Index / now-playing equalizer. FIXED width so replacing the index
@@ -160,7 +173,18 @@ export default function TrackRow({ track, onPlay, index, meta }: TrackRowProps) 
         )}
       </div>
 
-      <Artwork track={track} />
+      {/* Artwork. When this row is the shared-element target it renders through
+          a `motion.div` carrying the `layoutId`; framer's projection then flies
+          ONE box from the shelf card's pixel size to this row's size instead of
+          cross-fading two unrelated layouts. No layoutId ⇒ the plain <Artwork>
+          and the DOM is exactly what it was before. */}
+      {layoutId ? (
+        <motion.div layoutId={layoutId} transition={SPRING_MORPH} className="shrink-0 overflow-hidden rounded-lg">
+          <Artwork track={track} />
+        </motion.div>
+      ) : (
+        <Artwork track={track} />
+      )}
 
       <div className="min-w-0 flex-1">
         <p
@@ -248,7 +272,7 @@ export default function TrackRow({ track, onPlay, index, meta }: TrackRowProps) 
           triggerPlay();
         }}
         className={cn(
-          "touch-visible grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-white",
+          "touch-visible grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent",
           "transition-[opacity,transform] duration-[var(--dur-standard)]",
           "active:scale-[0.96] focus-visible:opacity-100",
           // The hover reveal (and its 8px "slide in" offset) applies ONLY to

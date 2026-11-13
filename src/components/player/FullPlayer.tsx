@@ -16,19 +16,24 @@
  * only ever flips that one flag.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePlayer } from "@/lib/client/PlayerContext";
+import { useLyrics } from "@/lib/client/LyricsProvider";
 import { useFocusTrap } from "@/lib/client/useFocusTrap";
 import { isFavorite, toggleFavorite } from "@/lib/client/db";
-import type { LyricLine } from "@/lib/client/lyricsParser";
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import AmbientNowPlaying from "@/components/ui/AmbientBackdrop";
 import ProgressBar from "./ProgressBar";
+import SeekWaveform from "./SeekWaveform";
+import DecodeStrip from "./DecodeStrip";
+import ReactiveArtworkFrame from "./ReactiveArtworkFrame";
+import SongStatusLine from "./SongStatusLine";
 import VolumeSlider from "./VolumeSlider";
 import { useScrollLock } from "./useScrollLock";
-import { DUR, EASE, POP_TWEEN, STAGGER, DUR_CINEMATIC } from "@/lib/client/motion";
-import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
+import { DUR, EASE, POP_TWEEN, STAGGER, DUR_CINEMATIC } from "@/lib/client/motion";import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
 import { useCanHover } from "@/hooks/useCanHover";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+import { useKineticTitle, splitTitleWords } from "@/lib/client/useKineticTitle";
 import { cn } from "@/components/track/cn";
 import Artwork from "@/components/track/Artwork";
 import Marquee from "@/components/ui/Marquee";
@@ -48,20 +53,6 @@ import {
   VolumeMute,
   Heart,
 } from "@/components/ui/icons";
-
-/** Success envelope of GET /api/lyrics — mirrors the route's LyricsResponse. */
-interface LyricsResponse {
-  ok: boolean;
-  plain?: string;
-  synced?: LyricLine[];
-  code?: string;
-  message?: string;
-}
-
-/** Joined key for a lyric request, so we can dedupe by the exact request params. */
-function lyricKey(title: string, artist: string, album: string | undefined, duration: number): string {
-  return `${title}\u0001${artist}\u0001${album ?? ""}\u0001${duration}`;
-}
 
 /**
  * Downward pull (in px) that commits the swipe-to-close on mobile. Kept within
@@ -102,6 +93,28 @@ export default function FullPlayer() {
   // Hover-only affordances are gated on pointer CAPABILITY, so a touch device
   // never gets a tilt it cannot undo (there is no hover-out on touch).
   const canHover = useCanHover();
+  // The reactive cover echo is decorative motion, so it is omitted entirely —
+  // not merely paused — for users who ask the OS for less motion.
+  const reduced = usePrefersReducedMotion();
+  // The kinetic headline (Phase 8.5). The hook owns its own effect, so it is
+  // called unconditionally BEFORE the early return; it attaches nothing until a
+  // track is loaded and playing. `kinetic.words` is fed to the Marquee so the
+  // spans it addresses are the ones actually rendered, and `kinetic.ref` is
+  // placed on a plain wrapper around the headline — the Marquee keeps its own
+  // ref for measurement, and CSS inherits the custom property from the wrapper
+  // into the glyphs, so no prop has to be threaded through a shared component.
+  const kineticNodeRef = useKineticTitle(
+    currentTrack?.title ?? "",
+    currentTrack?.id ?? "",
+    playing,
+    reduced,
+  );
+  // The word spans are derived from the title alone, so they are computed here
+  // instead of being shipped through the hook's return value: a value read off a
+  // hook's object during render is indistinguishable to the refs lint rule from
+  // reading `ref.current`, and the rule is right that render must not depend on
+  // mutable hook state. This memo depends only on the title text.
+  const kineticWords = useMemo(() => splitTitleWords(currentTrack?.title ?? ""), [currentTrack?.title]);
   // Pointer position over the artwork, normalized to -1..1 on each axis; drives
   // the 3D tilt. Reset to null on leave so the tile springs back flat.
   const [tilt, setTilt] = useState<{ x: number; y: number } | null>(null);
@@ -138,66 +151,14 @@ export default function FullPlayer() {
     }
   }, [currentTrack, favoritePending]);
 
-  /* ------------------------------ lyrics ------------------------------ */
+  /* ------------------------------ lyrics ------------------------------
+     The lyrics request/state/cache now lives in ONE provider
+     (lib/client/LyricsProvider) shared with the in-rail overlay, so the two
+     surfaces can never disagree about which lines belong to which track and
+     the request is issued once. The shape is unchanged, which is why the pane
+     below did not need rewriting. */
+  const { lyrics, loading: lyricsLoading, synced } = useLyrics();
 
-  const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
-  const [lyricsLoading, setLyricsLoading] = useState(false);
-  // Cache the last successful fetch keyed by request signature, so reselecting
-  // the same track doesn't refetch. Stored in a ref (never triggers a render).
-  const lyricsCache = useRef<Map<string, LyricsResponse>>(new Map());
-  // Generational token so an in-flight fetch for an old track is ignored.
-  const lyricsAbort = useRef<number>(0);
-
-  // Fresh track, fresh overlay, fresh fetch (unless already cached).
-  useEffect(() => {
-    if (!currentTrack || !nowPlayingOpen) return;
-    const key = lyricKey(currentTrack.title, currentTrack.artist, currentTrack.album, currentTrack.duration);
-
-    const cached = lyricsCache.current.get(key);
-    if (cached) {
-      setLyrics(cached);
-      setLyricsLoading(false);
-      return;
-    }
-
-    // Bump the generation to invalidate any fetch for a previous track.
-    const gen = ++lyricsAbort.current;
-    setLyrics(null);
-    setLyricsLoading(true);
-
-    const params = new URLSearchParams({
-      title: currentTrack.title,
-      artist: currentTrack.artist,
-    });
-    if (currentTrack.album) params.set("album", currentTrack.album);
-    if (Number.isFinite(currentTrack.duration)) {
-      params.set("duration", String(Math.round(currentTrack.duration)));
-    }
-
-    (async () => {
-      try {
-        const res = await fetch(`/api/lyrics?${params.toString()}`);
-        const data: LyricsResponse = await res.json();
-        if (gen !== lyricsAbort.current) return; // superseded by a newer track
-        const norm = data && data.ok ? data : { ok: false, code: data?.code, message: data?.message };
-        lyricsCache.current.set(key, norm);
-        setLyrics(norm);
-      } catch {
-        if (gen !== lyricsAbort.current) return;
-      } finally {
-        if (gen === lyricsAbort.current) setLyricsLoading(false);
-      }
-    })();
-
-    return () => {
-      setLyricsLoading(false);
-    };
-  }, [currentTrack, nowPlayingOpen]);
-
-  /* ------------------------- synced lines (F15) ------------------------ */
-  // The Panel owns active-line highlighting + follow mode; FullPlayer only
-  // forwards the sorted synced lines it fetched.
-  const synced = lyrics?.ok ? lyrics.synced : undefined;
   // The scrollable lyrics pane element (kept as the drag-suppression anchor for
   // the pull-to-close gesture, which must ignore drags that start in lyrics).
   const lyricsPaneRef = useRef<HTMLDivElement | null>(null);
@@ -481,7 +442,7 @@ export default function FullPlayer() {
                       // Artwork tint on the SHADOW only (never on text): one
                       // accent per viewport is preserved because artworkColor
                       // already falls back to the brand accent when unknown.
-                      boxShadow: `0 10px 30px -6px ${artworkColor ?? "rgba(124, 92, 255, 0.35)"}`,
+                      boxShadow: `0 10px 30px -6px ${artworkColor ?? "color-mix(in srgb, var(--accent) 35%, transparent)"}`,
                       // Declare the 3D context so the rotateX/Y read as depth
                       // even before the first tilt.
                       transformStyle: "preserve-3d",
@@ -510,6 +471,19 @@ export default function FullPlayer() {
                       size="w-[clamp(200px,38vmin,440px)] h-[clamp(200px,38vmin,440px)] rounded-xl"
                       eager
                     />
+                    {/* Reactive cover echo (Phase 8): two clipped copies of the
+                        same artwork drift in opposite directions inside the
+                        frame, so the cover reads as a live lens. Omitted under
+                        reduced motion (decorative motion is removed, not merely
+                        paused) and frozen in place while paused. Sits under the
+                        breathing ring and over the artwork only. */}
+                    {currentTrack.artwork && !reduced && (
+                      <ReactiveArtworkFrame
+                        src={currentTrack.artwork}
+                        playing={playing}
+                        seed={currentTrack.id}
+                      />
+                    )}
                     {/* Breathing ring (§3.2): a 2px accent→artwork-color ring at
                         low opacity, only while playing. The keyframe is opacity-
                         only on a STATIC element; the global reduced-motion guard
@@ -554,11 +528,31 @@ export default function FullPlayer() {
                         scrolling inside its own clip box. */}
                     <div className="flex w-full min-w-0 items-center justify-center gap-2">
                       {/* Long titles scroll via the shared Marquee when they
-                          overflow, mirroring the MiniPlayer treatment. */}
-                      <Marquee
-                        text={currentTrack.title}
-                        className="min-w-0 flex-1 text-xl font-semibold text-text md:text-2xl"
-                      />
+                          overflow, mirroring the MiniPlayer treatment. The
+                          headline carries the liquid-fill treatment (Phase 8):
+                          a slow sheen sweeping through the glyphs via
+                          background-clip:text. It is paused while the track is
+                          paused and killed by the global reduced-motion rule,
+                          so it can never become perpetual decoration. */}
+                      {/* KINETIC headline (Phase 8.5): a light travels through
+                          the glyphs exactly with the real playhead and the word
+                          being sung lifts, so the title carries the song's
+                          position the way the lyric line does.
+                          `useKineticTitle` writes `--sonic-sung` on this node
+                          and toggles two data attributes per word — DOM writes
+                          only, no re-render per frame, and no audio tap (the
+                          AnalyserNode hazard is why it reads the clock). The
+                          old liquid-fill sheen is dropped: two background-clip
+                          gradient systems on one node would fight for the same
+                          paint, and the kinetic one is the honest read-out. */}
+                      <span ref={kineticNodeRef} className="flex min-w-0 flex-1">
+                        <Marquee
+                          text={currentTrack.title}
+                          data-playing={playing}
+                          wordSpans={kineticWords}
+                          className="sonic-kinetic-title min-w-0 flex-1 text-xl font-semibold md:text-2xl"
+                        />
+                      </span>
                       {isPreview && (
                         <span className="shrink-0 rounded bg-surface-2 px-2 py-0.5 text-[11px] leading-none text-muted">
                           Preview 30s
@@ -568,6 +562,28 @@ export default function FullPlayer() {
                     <p className="mt-1 truncate text-sm text-muted" title={currentTrack.artist}>
                       {currentTrack.artist}
                     </p>
+                    {/* Where this record sits (Phase 8.5): album + a rounded
+                        length, from Track fields the surface already held and
+                        never showed. Honest by construction — it invents no
+                        genre, no label and no year, because Track has none. */}
+                    <SongStatusLine
+                      trackId={currentTrack.id}
+                      artist={currentTrack.artist}
+                      album={currentTrack.album}
+                      duration={duration}
+                      className="mt-1.5"
+                    />
+                    {/* Live decode read-out (Phase 8): codec, format, rate,
+                        bitrate and a counted clock, all driven off the real
+                        playhead. aria-hidden — it duplicates information the
+                        transport and the slider already expose */}
+                    <DecodeStrip
+                      trackId={currentTrack.id}
+                      isPreview={isPreview}
+                      duration={duration}
+                      progress={progress}
+                      playing={playing}
+                    />
                   </motion.div>
                 </AnimatePresence>
               </motion.div>
@@ -645,7 +661,7 @@ export default function FullPlayer() {
                   {repeat === "one" && (
                     <span
                       aria-hidden
-                      className="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[9px] font-bold leading-none text-white"
+                      className="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[9px] font-bold leading-none text-on-accent"
                     >
                       1
                     </span>
@@ -666,7 +682,7 @@ export default function FullPlayer() {
                   // Space shortcut stands down here only (see PLAY_PAUSE_ATTR).
                   data-sonic-playpause=""
                   aria-label={playing ? "Pause" : "Play"}
-                  className="grid h-14 w-14 place-items-center overflow-hidden rounded-full bg-accent text-white shadow-lg shadow-accent/25 transition-transform active:scale-[0.96] hover:scale-105"
+                  className="grid h-14 w-14 place-items-center overflow-hidden rounded-full bg-accent text-on-accent shadow-lg shadow-accent/25 transition-transform active:scale-[0.96] hover:scale-105"
                 >
                   {/* Same cross-fade the MiniPlayer uses: the glyphs swap INSIDE
                       a fixed 56px box, so the control never shifts the row. */}
@@ -708,6 +724,28 @@ export default function FullPlayer() {
               className="mt-4 w-full min-w-0 max-w-sm"
             >
               <ProgressBar variant="wave" progress={progress} duration={duration} onSeek={seek} />
+            </motion.div>
+
+            {/* The real seekable waveform (Phase 8). WHY this sits BELOW the
+                thin ProgressBar instead of replacing it: the bar is the always-
+                legible, keyboard-first control (Home/End, arrow keys, pointer
+                capture); the waveform is the cinematic one that ALSO seeks by
+                click and drag. Both drive the same `seek`, so neither is the
+                only route. Hidden below `sm`, where the player column is too
+                narrow for the bar field to read. */}
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: DUR.quick, ease: EASE.out, delay: entranceDelays[3] }}
+              className="mt-2 hidden w-full min-w-0 max-w-sm sm:block"
+            >
+              <SeekWaveform
+                trackId={currentTrack.id}
+                duration={duration}
+                onSeek={seek}
+                progress={progress}
+                playing={playing}
+              />
             </motion.div>
 
             {/* Volume (defect 10): mute toggle + slider. Mute stays visible at all

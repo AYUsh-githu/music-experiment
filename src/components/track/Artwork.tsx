@@ -101,7 +101,7 @@ export default function Artwork({ track, size = "w-12 h-12", eager = false }: Ar
     return (
       <div
         aria-hidden
-        className={`${size} grid shrink-0 place-items-center rounded-lg bg-gradient-to-br from-accent to-accent-2 text-sm font-bold text-white`}
+        className={`${size} grid shrink-0 place-items-center rounded-lg bg-gradient-to-br from-accent to-accent-2 text-sm font-bold text-on-accent`}
       >
         {initialsOf(track.title, track.artist)}
       </div>

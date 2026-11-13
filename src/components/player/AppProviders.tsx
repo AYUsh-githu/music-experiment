@@ -13,12 +13,14 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MotionConfig } from "framer-motion";
-import { PlayerProvider } from "@/lib/client/PlayerContext";
+import { PlayerProvider, usePlayer } from "@/lib/client/PlayerContext";
 import { GlobalKeyboardShortcuts } from "@/lib/client/useGlobalKeyboardShortcuts";
 import { ArtworkThemeProvider } from "@/lib/client/ArtworkTheme";
 import ArtworkColorSync, { PlayStateSync } from "@/lib/client/ArtworkColorSync";
 import PageAmbience from "@/lib/client/PageAmbience";
 import AuroraBackdrop from "@/lib/client/AuroraBackdrop";
+import ScrollReactivity from "@/lib/client/ScrollReactivity";
+import { LyricsProvider } from "@/lib/client/LyricsProvider";
 import { OfflineAlerter } from "@/hooks/useOnlineStatus";
 import MiniPlayer from "./MiniPlayer";
 import QueueDrawer from "./QueueDrawer";
@@ -121,6 +123,13 @@ export default function AppProviders({ children }: { children: ReactNode }) {
           {/* Global page ambience wash (Phase 2 §2.4): fixed decorative layer
               reflecting the now-playing color at ~7% opacity. */}
           <PageAmbience />
+          {/* Scroll reactivity (Phase 8): renders nothing, publishes the app's
+              scroll progress as two custom properties on :root once per frame.
+              The hero title collapse and the aurora's hue drift both read them
+              in CSS, so neither costs a React render per scroll frame. Mounted
+              at the root for the same reason as the aurora — a route change must
+              not re-attach the listener. */}
+          <ScrollReactivity />
           {/* Living aurora backdrop (Phase 6): three slow-drifting blurred
               blobs plus a cursor spotlight, fixed at -z-20. Mounted here (not
               in Shell) so route changes never remount it and the light never
@@ -140,7 +149,19 @@ export default function AppProviders({ children }: { children: ReactNode }) {
               Renders nothing but keeps Space/←/→ operable app-wide, including while
               the FullPlayer overlay or queue drawer is open. */}
           <GlobalKeyboardShortcuts />
-          {children}
+          {/* Bridges the Shell's "open the player" request (Phase 8). The rail
+              overlay's footer is inside the Shell, which is ABOVE this provider
+              and so cannot call openPlayer() — it dispatches a custom event
+              instead, and this listener (inside the provider) honours it. One
+              direction only: the Shell never imports the player. */}
+          <OpenPlayerBridge />
+          {/* Lyrics feed (Phase 8): ONE owner of the /api/lyrics request, its
+              cache and its loading flag, shared by the FullPlayer's pane and the
+              in-rail overlay mounted in Shell. It wraps `children` as well as
+              the portaled surfaces on purpose — the rail overlay renders inside
+              a route layout, so it must sit inside this same provider. */}
+          <LyricsProvider>
+            {children}
           {/* Player surfaces are PORTALED into Shell's always-mounted
               #sonic-player-root, which is a SIBLING of the route subtree rather
               than a child of it. WHY: these components must outlive a page swap
@@ -166,8 +187,33 @@ export default function AppProviders({ children }: { children: ReactNode }) {
               Self-contains its own portal, so mounting it here makes toasts available
               app-wide without any per-page wiring. */}
           <Toaster />
+          </LyricsProvider>
         </PlayerProvider>
       </ArtworkThemeProvider>
     </MotionConfig>
   );
+}
+
+/**
+ * OpenPlayerBridge — honours the Shell's "open the player" request (Phase 8).
+ *
+ * WHY an event and not a prop or context: the request is dispatched from the
+ * album-art rail, which lives in Shell — ABOVE PlayerProvider — so it cannot
+ * call `usePlayer()` (that throws by design, and doing so broke the static
+ * /_not-found prerender). Subscribing here, inside the provider, keeps the
+ * dependency pointing one way and the Shell player-agnostic.
+ *
+ * The listener only ever calls `openPlayer()`, which is an existing, idempotent
+ * player action — no playback state is read or written by this file.
+ */
+const OPEN_PLAYER_EVENT = "sonic:open-player";
+
+function OpenPlayerBridge(): null {
+  const { openPlayer } = usePlayer();
+  useEffect(() => {
+    const onOpen = () => openPlayer();
+    window.addEventListener(OPEN_PLAYER_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_PLAYER_EVENT, onOpen);
+  }, [openPlayer]);
+  return null;
 }

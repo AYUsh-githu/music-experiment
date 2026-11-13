@@ -66,9 +66,14 @@ const SWIPE_CLAMP = 140;
  */
 const DEFAULT_LIFESPAN_MS = 4000;
 const ERROR_LIFESPAN_MS = 6000;
+/** Must match UNDO_DURATION in the store: the bar and the timer share ONE budget. */
+const UNDO_LIFESPAN_MS = 7000;
 
-function lifespanMsFor(type: Toast["type"]): number {
-  return type === "error" ? ERROR_LIFESPAN_MS : DEFAULT_LIFESPAN_MS;
+function lifespanMsFor(type: Toast["type"], hasAction: boolean): number {
+  // An undo toast outlives a plain status toast (see UNDO_DURATION in the
+  // store); the bar must drain on exactly the same budget or the two disagree.
+  if (type === "error") return ERROR_LIFESPAN_MS;
+  return hasAction ? UNDO_LIFESPAN_MS : DEFAULT_LIFESPAN_MS;
 }
 
 /**
@@ -215,7 +220,7 @@ function ToastCard({ toast }: { toast: Toast }) {
         // base, border, deep shadow. No blur — a translucent bar over a moving
         // page is harder to read than an opaque one, and the app's panels are
         // opaque too.
-        "bg-surface py-1.5 pl-3.5 pr-1.5 shadow-xl shadow-black/50",
+        "bg-surface py-1.5 pl-3.5 pr-1.5 shadow-[var(--shadow-elev-4)]",
         // A horizontal drag must not select the message text.
         "cursor-grab active:cursor-grabbing",
         accentClass
@@ -229,6 +234,30 @@ function ToastCard({ toast }: { toast: Toast }) {
       <p className="min-w-0 flex-1 break-words py-2 text-sm leading-5 text-text">
         {toast.message}
       </p>
+      {/* Undo affordance (Phase 8). WHY before the close button and not after:
+          it is the affirmative action and reads left-to-right into the
+          dismiss; and why it is a real 44px button rather than a link: the
+          card is the same size on a phone. The store awaits `onAction` and
+          only then dismisses, so a failed restore keeps its message on screen. */}
+      {toast.action && (
+        <button
+          type="button"
+          onClick={() => {
+            // Fire-and-forget by design: the ACTION reports its own failure
+            // (it already toasts), and a rejected undo must not become an
+            // unhandled rejection in the console.
+            void Promise.resolve()
+              .then(() => toast.action?.onAction())
+              .then(() => dismiss(toast.id))
+              .catch(() => {
+                /* the action's own error path owns the message */
+              });
+          }}
+          className="h-11 shrink-0 rounded-xl px-3 text-sm font-semibold text-accent-2 transition-colors hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          {toast.action.label}
+        </button>
+      )}
       <button
         type="button"
         onClick={() => dismiss(toast.id)}
@@ -254,7 +283,7 @@ function ToastCard({ toast }: { toast: Toast }) {
               ? "bg-accent-2/70"
               : "bg-accent/70"
         )}
-        style={{ animationDuration: `${lifespanMsFor(toast.type)}ms` }}
+        style={{ animationDuration: `${lifespanMsFor(toast.type, !!toast.action)}ms` }}
       />
     </motion.div>
   );

@@ -167,8 +167,13 @@ export default function LibraryRouteHero({ refreshKey = 0 }: LibraryRouteHeroPro
       />
       {/* sonic-type-display (fluid 28→44px) replaces the fixed text-3xl/4xl
           pair so the page heading rides the shared fluid scale — one system
-          for every route's hero instead of two hard breakpoints. */}
-      <h1 className="sonic-type-display font-bold tracking-tight text-text">Library</h1>
+          for every route's hero instead of two hard breakpoints.
+          `sonic-hero-title` additionally collapses it as the page scrolls
+          (Phase 8), driven by the :root scroll property — see globals.css. */}
+      <h1 className="sonic-type-display sonic-hero-title font-bold tracking-tight text-text">
+        Library
+      </h1>
+      <span aria-hidden className="sonic-hero-title-rule mt-1 block h-px bg-accent/40" />
       <p className="sonic-type-lead mt-1 text-muted">
         Your favorites, playlists and play history.
       </p>
@@ -178,7 +183,7 @@ export default function LibraryRouteHero({ refreshKey = 0 }: LibraryRouteHeroPro
         <Link
           href="/search"
           className={cn(
-            "mt-3 inline-flex h-11 items-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-white",
+            "mt-3 inline-flex h-11 items-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-on-accent",
             "transition-colors duration-[var(--dur-micro)] hover:bg-accent-2 active:scale-[0.98]",
           )}
         >

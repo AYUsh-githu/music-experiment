@@ -32,6 +32,30 @@ export interface Toast {
   id: number;
   type: ToastType;
   message: string;
+  /**
+   * Optional recovery action (Phase 8). Rendered as one button on the card;
+   * pressing it runs `onAction` and then dismisses. Absent ⇒ the card is exactly
+   * the passive notification it has always been.
+   */
+  action?: ToastAction;
+}
+
+/** The recovery affordance on an undo-able toast. */
+export interface ToastAction {
+  /** Button label, e.g. "Undo". Kept short — the card is narrow on a phone. */
+  label: string;
+  /**
+   * Runs on press, and is awaited: the toast only dismisses once the action has
+   * actually completed, and a rejection is surfaced instead of being hidden
+   * behind a message that vanished.
+   */
+  onAction: () => void | Promise<void>;
+  /**
+   * Optional lifespan override in ms (Phase 8.5). Only for actions that must
+   * outlive the undo window — a queued item the user is still browsing past.
+   * Absent ⇒ the undo window, which is the right budget for an undo.
+   */
+  hold?: number;
 }
 
 /** How many toasts may coexist; oldest are dropped first when over the cap. */
@@ -40,6 +64,17 @@ const MAX_TOASTS = 4;
 /** Default auto-dismiss delay; errors linger a little longer so they're read. */
 const DEFAULT_DURATION = 4000;
 const ERROR_DURATION = 6000;
+/** Undo toasts are decisions, not status — they get the longest window of all
+ *  so a reader has time to notice AND reach for the button. */
+const UNDO_DURATION = 7000;
+/** Queued items are the one kind of toast that is a pure dead end: the song,
+ *  the album or the whole shelf it came from leaves the screen, and the only
+ *  way back is to get there again. They get the undo window. */
+const QUEUE_DURATION = 6000;
+
+/** The label an actionable toast uses by default. Both recovery actions the app
+ *  ships (undo a delete, undo a queue add) read "Undo"; callers may override. */
+export const DEFAULT_ACTION_LABEL = "Undo";
 
 /** Module-level monotonic id counter — stable across renders, never duplicated. */
 let nextId = 1;
@@ -134,10 +169,10 @@ export function dismiss(id: number): void {
  * failing source-failover at once) must not flood the screen; keeping the cap
  * low keeps the stack readable and the live region from spewing indefinitely.
  */
-export function push(type: ToastType, message: string): void {
+export function push(type: ToastType, message: string, action?: ToastAction): void {
   if (!message) return; // never show an empty toast
   const id = nextId++;
-  current = [...current, { id, type, message }];
+  current = [...current, { id, type, message, action }];
   if (current.length > MAX_TOASTS) {
     // Drop the oldest by canceling its timer and removing it.
     const dropped = current[0];
@@ -149,7 +184,15 @@ export function push(type: ToastType, message: string): void {
   // guaranteed) can't throw — the setTimeout simply may not run, which is fine;
   // the toast stays until manually dismissed or overridden by the cap.
   try {
-    const duration = type === "error" ? ERROR_DURATION : DEFAULT_DURATION;
+    // The action's own `hold` wins when it names one (destructive recovery
+    // gets the longest window); otherwise an actionable toast is a decision and
+    // gets the undo window, and a passive one gets the default.
+    const duration =
+      type === "error"
+        ? ERROR_DURATION
+        : action
+          ? action.hold ?? UNDO_DURATION
+          : DEFAULT_DURATION;
     lifetimes.set(id, duration);
     startedAt.set(id, Date.now());
     const timer = setTimeout(() => {
@@ -218,6 +261,8 @@ export function resumeToast(id: number): void {
 
 /** Named variants so call sites read as intent rather than a bare type string. */
 export const toast = {
+  /** Default button label for an actionable toast. */
+  ACTION_LABEL: DEFAULT_ACTION_LABEL,
   info(msg: string) {
     push("info", msg);
   },
@@ -226,6 +271,30 @@ export const toast = {
   },
   error(msg: string) {
     push("error", msg);
+  },
+  /**
+   * A destructive action that can be taken back (Phase 8).
+   *
+   * WHY this gets a LONGER lifespan: an undo toast is a decision, not a status.
+   * The default 4 s gives a reader roughly enough time to notice and tap, but
+   * not to breathe — and the toast's own hover/focus freeze means a user who
+   * reaches for it never loses it mid-reach. Errors stay the longest of all.
+   */
+  undo(msg: string, action: ToastAction) {
+    push("success", msg, action);
+  },
+  /**
+   * "Added to queue" with a way back out (Phase 8.5).
+   *
+   * WHY an action at all: adding to the queue moves nothing on screen — the
+   * queue is a drawer the user is not looking at — so before this the only
+   * feedback was a toast that vanished with no way to reconsider. The action is
+   * the same `removeFromQueue` the drawer's own Remove calls, resolved from the
+   * track's identity at press time (not a stale index captured at add time,
+   * which would delete the wrong row if the queue shifted meanwhile).
+   */
+  queued(msg: string, action: ToastAction) {
+    push("success", msg, { ...action, hold: action.hold ?? QUEUE_DURATION });
   },
 };
 

@@ -38,10 +38,12 @@ import { motion } from "framer-motion";
 import { useEffect, useRef } from "react";
 import { DUR, EASE } from "@/lib/client/motion";
 import { useIsPlaying } from "@/lib/client/playState";
+import NowPlayingRail from "@/components/layout/NowPlayingRail";
 import BackToTop from "@/components/ui/BackToTop";
 // Phase 1.1: real SVG icons replace emoji glyphs (inconsistent metrics per OS).
 import { Home, Search as SearchIcon, Library, Settings } from "@/components/ui/icons";
 import Topbar from "./Topbar";
+import RouteWash from "./RouteWash";
 import RouteTitle from "./RouteTitle";
 import WordmarkEasterEgg from "./WordmarkEasterEgg";
 import { cn } from "@/components/track/cn";
@@ -126,6 +128,12 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex h-full">
       <RouteTitle />
+      {/* Route-change light sweep (Phase 8.5). Fixed, decoration-only, and
+          re-keyed per pathname so it replays on navigation; removed outright
+          under reduced motion. Mounted here because the Shell owns the app's
+          stacking context and the layer must sit above the page but below every
+          player surface. */}
+      <RouteWash />
       {/* Skip-to-content link: visually hidden until focused, so keyboard and
           screen-reader users can jump straight past the left rail on any nav. */}
       <a
@@ -165,7 +173,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
                   <motion.span
                     layoutId="nav-pill-desktop"
                     aria-hidden
-                    className="absolute inset-0 -z-10 rounded-lg bg-surface-2"
+                    className="sonic-pill-sheen absolute inset-0 -z-10 rounded-lg bg-surface-2"
                     transition={{ duration: DUR.quick, ease: EASE.out }}
                   />
                 )}
@@ -177,6 +185,11 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             );
           })}
         </nav>
+        {/* Album-art rail + in-rail lyrics (Phase 8). Sits between the nav and
+            the disclaimer so it never pushes the nav off screen; NowPlayingRail
+            renders NOTHING until a track is loaded (the summary is published by
+            PlayStateSync), so the sidebar is byte-identical on a cold start. */}
+        <NowPlayingRail />
         <p className="mt-auto px-5 pb-4 text-[11px] leading-relaxed text-muted">
           For personal testing/education only.
         </p>

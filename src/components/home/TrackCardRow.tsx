@@ -19,7 +19,7 @@
  *  - Staggered entrance: cards fade/rise in with the shared STAGGER token
  *    (same pattern as TrackList), capped at STAGGER.maxItems.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { motion, MotionConfig } from "framer-motion";
 import type { Track } from "@/lib/types";
@@ -28,6 +28,7 @@ import EmptyState from "@/components/ui/EmptyState";
 import { TrackCardSkeleton } from "@/components/ui/Skeleton";
 import { ChevronLeft, ChevronRight } from "@/components/ui/icons";
 import { useCanHover } from "@/hooks/useCanHover";
+import { useShelfEdges } from "@/lib/client/useShelfEdges";
 import { revealTransition } from "@/lib/client/motion";
 import { cn } from "@/components/track/cn";
 
@@ -96,6 +97,13 @@ interface TrackCardRowProps {
   showAllHref?: string;
   /** Accessible name for the "Show all" link when one renders. */
   showAllLabel?: string;
+  /**
+   * Shared-element namespace (Phase 8). Paired with a `layoutPrefix` on the
+   * destination TrackList so a card's artwork morphs into the row it becomes.
+   * Only meaningful together with `showAllHref` — the destination must actually
+   * render the same track for both ends of the layoutId to exist.
+   */
+  morphPrefix?: string;
 }
 
 /** Inline chevron for the desktop scroll buttons — shared ui/icons glyph
@@ -136,10 +144,15 @@ export default function TrackCardRow({
   showSkeleton = true,
   showAllHref,
   showAllLabel,
+  morphPrefix,
 }: TrackCardRowProps) {
   const canHover = useCanHover();
-  // The ready scroller, for the chevrons' one-card hops and the edge mask.
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  // The ready scroller, for the chevrons' one-card hops AND the edge cues.
+  // `useShelfEdges` owns everything scroll-related: it toggles two data
+  // attributes on this node (and a `data-scrolling` flag) instead of writing a
+  // mask per frame, and it returns refs only — dragging a shelf re-renders
+  // nothing in this subtree. See lib/client/useShelfEdges.ts for why.
+  const { ref: scrollerRef } = useShelfEdges();
   // The chevrons' enable/disable state. Seeded `false` (a shelf narrower than
   // the viewport needs no arrows) and refreshed by the scroll listener below.
   const [edges, setEdges] = useState({ left: false, right: false });
@@ -149,52 +162,34 @@ export default function TrackCardRow({
   // to different widths.
   const cardSize = "w-32";
 
-  // The edge fade is the ONLY affordance telling a user the shelf scrolls
-  // further, so a STATIC mask is wrong in two directions: it faded the leading
-  // card even at scroll 0 (the most prominent card looked broken), and it kept
-  // fading the trailing card after the user had reached the end (nothing is
-  // hidden there). Both are now measured live.
+  // The chevron state is the ONLY thing here that needs a React render, and it
+  // is derived from the same read the hook already does — so the shelf re-renders
+  // only when an arrow's enabled/disabled state flips (at most twice per
+  // traversal), never on every scroll frame. The fade itself is pure CSS driven
+  // by the hook's data attributes; see lib/client/useShelfEdges.ts.
   //
-  // WHY the mask is written straight to the node's style instead of through a
-  // :style binding: the scroll handler fires per frame, and the repo's
-  // react-hooks/set-state-in-effect rule treats ANY setState reachable from an
-  // effect body (including a helper the effect calls) as a cascading-render
-  // bug. A direct style write is also simply cheaper — it repaints the mask and
-  // never re-renders this React subtree. `edges` is only the coarser chevron
-  // state, written from the listener and bailed out when unchanged.
-  const updateEdges = useCallback(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    const max = el.scrollWidth - el.clientWidth;
-    // 1px tolerance so sub-pixel rounding cannot leave a permanent fade.
-    const left = el.scrollLeft > 1;
-    const right = max > 1 && el.scrollLeft < max - 1;
-    const start = left ? "transparent 0, black 8%" : "black 0";
-    const end = right ? "black 92%, transparent 100%" : "black 100%";
-    const mask = left || right
-      ? `linear-gradient(to right, ${start}, ${end})`
-      : "none";
-    el.style.maskImage = mask;
-    el.style.webkitMaskImage = mask;
-    setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-  }, []);
-
-  // Re-bind whenever the ready scroller is (re)created — it only exists once the
-  // shelf reaches "ready", so `state.phase` is the trigger. Content can also
-  // arrive AFTER mount (skeleton -> cards), hence the item count too. A resize
-  // listener covers a rotated phone or a resized window changing how many
-  // cards fit; the initial call covers first paint.
+  // Re-bound whenever the ready scroller is (re)created — it only exists once the
+  // shelf reaches "ready", so `state.phase` is the trigger, and the item count
+  // covers content that arrives after mount (skeleton -> cards).
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
-    updateEdges();
-    el.addEventListener("scroll", updateEdges, { passive: true });
-    window.addEventListener("resize", updateEdges);
-    return () => {
-      el.removeEventListener("scroll", updateEdges);
-      window.removeEventListener("resize", updateEdges);
+    const read = () => {
+      const max = el.scrollWidth - el.clientWidth;
+      const left = el.scrollLeft > 1;
+      const right = max > 1 && el.scrollLeft < max - 1;
+      setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
     };
-  }, [updateEdges, state.phase, rows.length]);
+    read();
+    el.addEventListener("scroll", read, { passive: true });
+    const ro =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(read);
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", read);
+      ro?.disconnect();
+    };
+  }, [scrollerRef, state.phase, rows.length]);
 
   // Normalize: a bare Track has no `track` property of its own (Track has id,
   // title, ... but never `track`), so this discriminates the two shapes without
@@ -220,8 +215,10 @@ export default function TrackCardRow({
   /** Shared classes for the scroll containers (skeleton + ready rows use the
    *  same layout so heights and gutters match exactly). pt-1 keeps the cards'
    *  hover lift (-4px) inside the scroller's own clip box of the mask, so a
-   *  lifting first/last card is never sliced off. The edge fade itself is
-   *  written by updateEdges() above, on the side(s) where content is hidden.
+   *  lifting first/last card is never sliced off. The edge fade itself is pure
+   *  CSS on the `data-shelf` container: `useShelfEdges` flips its
+   *  `data-edge-*` / `data-scrolling` attributes and globals.css picks the mask,
+   *  so no scroll frame ever writes a style here.
    *
    *  The `-mx-4 px-4` BLEED is scoped to single-column flow. It exists so the
    *  cards can scroll edge-to-edge under the page gutter on a phone, but inside
@@ -282,7 +279,7 @@ export default function TrackCardRow({
               <button
                 type="button"
                 onClick={onRetry}
-                className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-white transition-colors hover:bg-accent-2"
+                className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2"
               >
                 Try again
               </button>
@@ -339,6 +336,7 @@ export default function TrackCardRow({
           <MotionConfig reducedMotion="user">
             <div
               ref={scrollerRef}
+              data-shelf="ready"
               aria-label={ariaLabel}
               className={scrollerClass}
             >
@@ -358,6 +356,7 @@ export default function TrackCardRow({
                   <TrackCard
                     track={item.track}
                     meta={item.meta}
+                    destinationPrefix={morphPrefix}
                     onPlay={() => onPlay(item.track, index)}
                   />
                 </motion.div>

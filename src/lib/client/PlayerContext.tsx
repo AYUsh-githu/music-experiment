@@ -905,9 +905,13 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     // duplicate it, or we flood the server with identical same-track requests.
     if (inFlightPrefetchRef.current.has(nextTrack.id)) return;
 
-    let cancelled = false;
     // Claim the track synchronously BEFORE the async fetch so every tick that
     // runs while it resolves is gated out of launching a duplicate.
+    // WHY no cancellation flag: this effect re-runs on every progress tick, so
+    // a cleanup-based `cancelled` flag would discard almost every resolved URL
+    // (the cleanup fires ~4x/sec). The result is keyed by track id and is valid
+    // regardless of later re-runs, so it must always be cached. The in-flight
+    // and attempted sets above are the real dedupe mechanism.
     inFlightPrefetchRef.current.add(nextTrack.id);
     (async () => {
       const url =
@@ -918,7 +922,6 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       try {
         const res = await fetch(url);
         const data: unknown = await res.json();
-        if (cancelled) return;
         if (!res.ok || (data as { ok?: boolean })?.ok !== true) return;
         const streamUrl = (data as { track: Track }).track.streamUrl;
         if (!streamUrl) return;
@@ -938,10 +941,6 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         prefetchDoneRef.current.add(nextTrack.id);
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
   }, [
     state.progress,
     state.duration,
@@ -1407,8 +1406,13 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   return (
     <PlayerContext.Provider value={api}>
       {children}
-      {/* One shared element; all playback flows through it. */}
-      <audio ref={audioRef} preload="auto" className="hidden" />
+      {/* One shared element; all playback flows through it.
+          `data-sonic-audio` is a READ-ONLY discovery hook for the visual
+          exporters (lib/client/useTrackPosition.ts), which need the playhead
+          clock to drive waveforms. Nothing in the playback pipeline reads it:
+          the effects and reducers keep using audioRef, and no attribute on this
+          element was changed. Additive-only per the freeze on this file. */}
+      <audio ref={audioRef} data-sonic-audio="" preload="auto" className="hidden" />
     </PlayerContext.Provider>
   );
 }

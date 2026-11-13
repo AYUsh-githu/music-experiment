@@ -63,7 +63,7 @@ function PreviewTile({ size }: { size: "small" | "large" }) {
         >
           {/* A one-glyph cover stand-in: enough to read as artwork without
               shipping an image or hitting the network. */}
-          <svg viewBox="0 0 24 24" className="h-5 w-5 text-white/85" fill="currentColor">
+          <svg viewBox="0 0 24 24" className="h-5 w-5 text-on-accent" fill="currentColor">
             <path d="M9 18V5l10-2v13a3 3 0 1 1-2-2.83V7.4L11 9v7a3 3 0 1 1-2-2.83V18Z" />
           </svg>
         </motion.span>
@@ -97,7 +97,10 @@ export default function SettingsRouteHero() {
       {/* Fluid scale (Phase 7): same treatment as the Library hero — one
           clamp()-driven heading size for every route instead of two
           breakpoints. */}
-      <h1 className="sonic-type-display font-bold tracking-tight text-text">Settings</h1>
+      <h1 className="sonic-type-display sonic-hero-title font-bold tracking-tight text-text">
+        Settings
+      </h1>
+      <span aria-hidden className="sonic-hero-title-rule mt-1 block h-px bg-accent/40" />
       <p className="sonic-type-lead mt-1 text-muted">
         Tune playback and artwork, and manage what Sonic has stored.
       </p>

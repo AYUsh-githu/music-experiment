@@ -112,7 +112,8 @@ const EMPTY_COUNTS: LibraryCounts = { favorites: 0, plays: 0, playlists: 0 };
 export default function LibraryBadges() {
   const [counts, setCounts] = useState<LibraryCounts>(EMPTY_COUNTS);
   const [popId, setPopId] = useState<string | null>(null);
-  const prevEarnedRef = useRef(-1);
+  // null = not yet observed, so the first load never celebrates existing badges.
+  const prevEarnedRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -139,10 +140,12 @@ export default function LibraryBadges() {
         const next = BADGES.filter((b) =>
           b.earned({ favorites: favorites.length, plays: history.length, playlists: playlists.length })
         );
-        const prev = prevEarnedRef.current;
-        prevEarnedRef.current = next.length;
-        if (prev >= 0 && next.length > prev) {
-          const newly = next[prev];
+        // WHY compare ids, not counts: BADGES is table-ordered, not unlock-ordered,
+        // so the newly earned badge is not necessarily at index `prev.size`.
+        const prevIds = prevEarnedRef.current;
+        prevEarnedRef.current = new Set(next.map((b) => b.id));
+        if (prevIds && next.length > prevIds.size) {
+          const newly = next.find((b) => !prevIds.has(b.id));
           if (newly) {
             setPopId(newly.id);
             // Clear after the keyframe's natural duration (320ms) + a frame, so

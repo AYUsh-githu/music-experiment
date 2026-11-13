@@ -23,6 +23,7 @@ import { usePlayer } from "@/lib/client/PlayerContext";
 import Artwork from "@/components/track/Artwork";
 import Marquee from "@/components/ui/Marquee";
 import ProgressBar from "./ProgressBar";
+import QueueFilmstrip from "./QueueFilmstrip";
 import VolumeSlider from "./VolumeSlider";
 import { DUR, EASE } from "@/lib/client/motion";
 import { cn } from "@/components/track/cn";
@@ -85,6 +86,8 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
   const artworkColor = useArtworkThemeColor();
   const {
     queue,
+    currentIndex,
+    playQueue,
     currentTrack,
     playing,
     progress,
@@ -144,6 +147,10 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
 
   // Nothing loaded yet → render nothing.
   if (!currentTrack) return null;
+
+  /** Jump to a queue slot (the strip's tiles). Named here so the JSX below stays
+   *  a plain callback reference rather than a fresh closure per render. */
+  const playQueueIndex = (index: number) => playQueue(queue, index);
 
   const isMuted = muted || volume === 0;
 
@@ -230,6 +237,18 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
           </p>
         </div>
 
+        {/* -------- up next: real covers for the next few tracks -------- */}
+        {/* Placed between the metadata and the transport so it reads as "here is
+            what follows". Self-hides when nothing is queued; hidden below `sm`
+            where the bar has no room and the queue badge already says how many
+            are waiting. */}
+        <QueueFilmstrip
+          queue={queue}
+          currentIndex={currentIndex}
+          onPlayIndex={playQueueIndex}
+          className="mr-1"
+        />
+
         {/* -------- center: transport -------- */}
         {/* shrink-0 + a stable gap so the row never reflows on a glyph swap.
             Every target is h-11 (44px) or larger. */}
@@ -249,7 +268,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
             // the global Space shortcut stands down here only.
             data-sonic-playpause=""
             aria-label={playing ? "Pause" : "Play"}
-            className="grid h-12 w-12 place-items-center rounded-full bg-accent text-white transition-transform active:scale-[0.96] hover:scale-105"
+            className="grid h-12 w-12 place-items-center rounded-full bg-accent text-on-accent transition-transform active:scale-[0.96] hover:scale-105"
           >
             {/* mode="wait" keeps the box identical while the glyphs cross-fade,
                 so the row never shifts. */}
@@ -334,7 +353,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
                 <span className="absolute bottom-1 h-1 w-1 rounded-full bg-accent" aria-hidden />
               )}
               {repeat === "one" && (
-                <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[9px] font-bold leading-none text-white">
+                <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[9px] font-bold leading-none text-on-accent">
                   1
                 </span>
               )}
@@ -382,7 +401,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
           >
             <Queue className="h-5 w-5" />
             {queue.length > 1 && (
-              <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-white">
+              <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-on-accent">
                 {queue.length}
               </span>
             )}
@@ -416,7 +435,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
               <div
                 role="menu"
                 aria-label="Playback options"
-                className="absolute bottom-full right-0 z-40 mb-2 w-52 rounded-xl border border-border bg-surface py-1.5 shadow-2xl shadow-black/50"
+                className="absolute bottom-full right-0 z-40 mb-2 w-52 rounded-xl border border-border bg-surface py-1.5 shadow-[var(--shadow-elev-4)]"
               >
                 <button
                   type="button"
@@ -437,7 +456,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
                     {repeat === "one" && (
                       <span
                         aria-hidden
-                        className="absolute -right-1.5 -top-1.5 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-accent px-0.5 text-[8px] font-bold leading-none text-white"
+                        className="absolute -right-1.5 -top-1.5 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-accent px-0.5 text-[8px] font-bold leading-none text-on-accent"
                       >
                         1
                       </span>

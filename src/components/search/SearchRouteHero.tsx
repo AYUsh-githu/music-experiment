@@ -75,7 +75,13 @@ export default function SearchRouteHero({ hasQuery, onPick }: SearchRouteHeroPro
       {/* The h1 stays a plain, static heading: the page's existing outline and
           the Topbar's title hand-off both key off it being the first-level
           heading. Motion lives on the decorative layer beneath. */}
-      <h1 className="sonic-type-display font-bold tracking-tight text-text">Search</h1>
+      <h1 className="sonic-type-display sonic-hero-title font-bold tracking-tight text-text">
+        Search
+      </h1>
+      {/* Collapse rule (Phase 8): a hairline that draws itself across as the
+          title shrinks on scroll — the "this heading has been read" cue, driven
+          by the same published scroll property as the size above. */}
+      <span aria-hidden className="sonic-hero-title-rule mt-1 block h-px bg-accent/40" />
       <p className="sonic-type-lead mt-1 flex min-h-[1.25rem] items-center gap-1.5 text-muted">
         <span>Find a track by song, artist or album.</span>
         {/* Rotating example, revealed only on the idle state — it disappears the

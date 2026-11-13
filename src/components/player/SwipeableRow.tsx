@@ -122,7 +122,10 @@ export default function SwipeableRow({ onRemove, children }: SwipeableRowProps) 
           background: `linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--danger) 24%, transparent) 100%)`,
         }}
       >
-        <span className="text-xs font-semibold text-white/90">Remove</span>
+        {/* Danger-toned label: on the 24%-danger wash it must stay legible in
+            BOTH themes, so it is the danger token itself (dark enough on paper,
+            light enough on slate) rather than a hardcoded near-white. */}
+        <span className="text-xs font-semibold text-danger">Remove</span>
       </div>
 
       {children}

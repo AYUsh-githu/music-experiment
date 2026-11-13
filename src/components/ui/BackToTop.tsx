@@ -83,7 +83,7 @@ export default function BackToTop({ scrollRef, threshold = 400 }: BackToTopProps
             "fixed left-1/2 z-30 grid h-11 w-11 -translate-x-1/2 place-items-center rounded-full",
             "bottom-[calc(52px+env(safe-area-inset-bottom)+var(--player-h,0px)+0.75rem)]",
             "md:bottom-[calc(var(--player-h,0px)+0.75rem)] md:left-auto md:right-6 md:translate-x-0",
-            "border border-border bg-surface/95 text-text shadow-lg shadow-black/40 backdrop-blur",
+            "border border-border bg-surface/95 text-text shadow-[var(--shadow-elev-3)] backdrop-blur",
             "transition-colors hover:bg-surface-2 hover:text-text",
             "focus-visible:outline-2 focus-visible:outline-accent",
           )}

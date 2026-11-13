@@ -36,7 +36,6 @@
  */
 import { useId, useState } from "react";
 import type { ComponentType, ReactNode, SVGProps } from "react";
-import { motion } from "framer-motion";
 import { useAppSettings } from "@/lib/client/settings";
 import {
   clearFavorites,
@@ -47,8 +46,8 @@ import {
 import { useDialog, type DialogApi } from "@/lib/client/useDialog";
 import { toast } from "@/lib/client/toast";
 import { useCanHover } from "@/hooks/useCanHover";
-import { DUR, EASE } from "@/lib/client/motion";
 import SettingsRouteHero from "@/components/settings/SettingsRouteHero";
+import Segmented from "@/components/ui/Segmented";
 import { cn } from "@/components/track/cn";
 // Phase 1.1 icon set — section/row glyphs (read-only consumption).
 import {
@@ -56,6 +55,7 @@ import {
   Clock,
   Library,
   Play,
+  Sparkle,
   Queue,
   X,
 } from "@/components/ui/icons";
@@ -188,87 +188,6 @@ function SettingsCard({ children }: { children: ReactNode }) {
   return (
     <div className="sonic-glass-card divide-y divide-border overflow-hidden rounded-xl">
       {children}
-    </div>
-  );
-}
-
-/**
- * Segmented two-option selector (radio group semantics, not aria-pressed):
- * a segmented control is a single choice out of N, so assistive tech should
- * hear "1 of 2 selected", which only role=radio + aria-checked conveys.
- */
-function Segmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-  id,
-}: {
-  label: string;
-  value: T;
-  options: [T, string][];
-  onChange: (next: T) => void;
-  /** id of the row's <label>, so the group is named by its visible text. */
-  id?: string;
-}) {
-  // One thumb slides between options instead of each button snapping its own
-  // fill: the eye tracks a single moving object, which is what makes a
-  // segmented control read as one control with a current position rather than
-  // two separate toggles.
-  //
-  // WHY `layoutId` and not a translateX percentage: the options are sized by
-  // their own text ("Best" is a few px wider than "Low"), so no single
-  // percentage is the right offset for both. A shared layout id lets framer
-  // measure the ACTIVE button's real box each time and morph the thumb onto it,
-  // so the label always sits exactly on top of its own fill at any font size.
-  // That morph is a transform, so it stays inside the compositor-only budget,
-  // and the root MotionConfig collapses it for reduced-motion users.
-  //
-  // The id is scoped per group (`seg-thumb-${id}`) so two segmented controls on
-  // one page can never try to morph into each other.
-  const thumbId = `seg-thumb-${id ?? label}`;
-  return (
-    <div
-      role="radiogroup"
-      aria-labelledby={id}
-      aria-label={id ? undefined : label}
-      className="relative flex shrink-0 overflow-hidden rounded-lg border border-border"
-    >
-      {options.map(([opt, text]) => {
-        const active = opt === value;
-        return (
-          <button
-            key={opt}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            onClick={() => onChange(opt)}
-            className={cn(
-              // `isolation-auto` + a per-button stacking context is unnecessary:
-              // the thumb carries `-z-10` and the buttons are `relative`, so the
-              // labels always paint above their own fill.
-              "relative h-11 px-4 text-sm font-semibold transition-colors duration-[var(--dur-micro)]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-2",
-              {
-                "text-white": active,
-                "text-muted hover:text-text": !active,
-              },
-            )}
-          >
-            {/* The fill lives INSIDE the active button, so framer's measurement
-                is the button's own padding box — no manual offset arithmetic. */}
-            {active && (
-              <motion.span
-                aria-hidden
-                layoutId={thumbId}
-                className="absolute inset-0 -z-10 rounded-[5px] bg-accent"
-                transition={{ duration: DUR.standard, ease: EASE.out }}
-              />
-            )}
-            <span className="relative">{text}</span>
-          </button>
-        );
-      })}
     </div>
   );
 }
@@ -450,6 +369,7 @@ export default function SettingsPage() {
   const qualityId = `${uid}-quality`;
   const artworkId = `${uid}-artwork`;
   const radioId = `${uid}-radio`;
+  const themeId = `${uid}-theme`;
 
   return (
     <section className="mx-auto max-w-5xl">
@@ -466,6 +386,30 @@ export default function SettingsPage() {
         description="How streams are fetched and how the app draws artwork."
       >
         <SettingsCard>
+          {/* Theme (Phase 9) — first row, because it repaints everything below
+              it and is the one setting a user reaches for by feel rather than by
+              reading. It writes through the same store as every other row; the
+              store pushes `data-theme` onto <html> synchronously, so the palette
+              has already changed by the time the next frame paints. */}
+          <SettingsRow
+            icon={Sparkle}
+            tone="accent"
+            label="Theme"
+            description="Dark is built for low light; Light is a warm paper palette."
+            htmlFor={themeId}
+            control={
+              <Segmented
+                id={themeId}
+                label="Theme"
+                value={settings.theme}
+                options={[
+                  ["dark", "Dark"],
+                  ["light", "Light"],
+                ]}
+                onChange={(theme) => setSettings({ theme })}
+              />
+            }
+          />
           <SettingsRow
             icon={Play}
             tone="accent"

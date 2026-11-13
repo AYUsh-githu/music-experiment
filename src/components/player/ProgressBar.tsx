@@ -376,7 +376,7 @@ export default function ProgressBar({
         {!compact && (
           <div
             aria-hidden
-            className="pointer-events-none absolute -top-5 z-10 -translate-x-1/2 rounded-md bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
+            className="pointer-events-none absolute -top-5 z-10 -translate-x-1/2 rounded-md bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-on-accent"
             style={{
               left: `${bubblePct}%`,
               opacity: scrubbing ? 1 : 0,

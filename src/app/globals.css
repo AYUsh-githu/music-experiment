@@ -7,17 +7,241 @@
  * WHY tokens: a single source of truth for color lets the whole UI re-theme
  * from one place instead of scattering hex values across components.
  */
+/*
+ * ===========================================================================
+ * PHASE 9 — TWO THEMES (merged into the top of globals.css)
+ *
+ * WHAT THIS REPLACES: the single black + violet identity (`--bg: #0b0b10`,
+ * `--accent: #7c5cff`, `--accent-2: #a78bfa`) that every phase so far assumed.
+ * There are now two complete palettes — a deep slate-teal "dark" and a warm
+ * paper "light" — and everything downstream reads tokens instead of guessing.
+ *
+ * ---------------------------------------------------------------------------
+ * WHY BOTH BLOCKS ARE ON PLAIN `:root` AND NOT `:root[data-theme=...]`
+ * ---------------------------------------------------------------------------
+ * Specificity. The app's markup is FULL of `dark:`-flavoured utilities
+ * (`dark:hover:bg-white/[0.06]`, `hover:bg-black/60`, …) written back when dark
+ * was the only theme. Tailwind's `dark:` variant compiles to a `.dark`-scoped
+ * rule at specificity 0,2,0. A `:root[data-theme="light"]` block is ALSO 0,2,0,
+ * so a custom property defined there would beat a same-property `.dark` rule
+ * only by source order — a coin flip, not a guarantee.
+ *
+ * Defining both palettes on `:root` (0,1,0) makes the cascade boring and
+ * correct: every `.dark` utility wins in BOTH themes, which is exactly what we
+ * want for the few surfaces that sit on top of photographic artwork (hero
+ * scrims, cover overlays) where the thing underneath is an image, not a page
+ * background. `data-theme` on <html> then only has to pick WHICH token block
+ * applies, never fight a utility for it. `dark:` in this codebase is therefore
+ * effectively "over-a-cover", and its absence means "on a surface".
+ *
+ * ---------------------------------------------------------------------------
+ * WHY THE LIGHT BLOCK COMES FIRST
+ * ---------------------------------------------------------------------------
+ * Both blocks have identical specificity, so the LAST one wins. `<html>` always
+ * carries `data-theme`, so `[data-theme="dark"]` is the only rule that ends up
+ * matching a real page — but if that attribute is ever missing (JS failed, an
+ * old cached document, a crawler), the fallback should be the theme that still
+ * looks intentional with an un-styled body. Light is the safer fallback: every
+ * decorative layer in this file is written to degrade to "transparent", and a
+ * paper page simply has less of them.
+ *
+ * ---------------------------------------------------------------------------
+ * THE TOKEN CONTRACT (every component may rely on this)
+ * ---------------------------------------------------------------------------
+ *   --bg / --surface / --surface-2 / --border   the surface ladder
+ *   --text / --muted                            foreground pair
+ *   --accent / --accent-2                       brand + its lighter companion
+ *   --on-accent                                 foreground ON an accent fill
+ *   --danger / --on-danger                      destructive pair
+ *   --page-tint                                 colour to mix TOWARD for light
+ *   --elev-* / --glass-*                        per-theme depth + glass floors
+ * ===========================================================================
+ */
+
+/* ---------------------------------------------------------------------- */
+/* LIGHT — "Paper"                                                        */
+/*                                                                        */
+/* Warm off-white surfaces rather than pure #fff: a pure-white page next  */
+/* to pure-white cards has no surface ladder, and #fff is also the       */
+/* harshest background to read long text on for hours. The neutral is    */
+/* pulled a few degrees warm (hue 84) so it reads as paper, and the       */
+/* accent is a deep teal — the same hue family as the dark theme's mint, */
+/* which keeps the app recognisably itself when you switch.               */
+/*                                                                       */
+/* Contrast (WCAG 2.1, measured against the surface each element sits    */
+/* on — see the Phase 9 journal entry for the full table):               */
+/*   text/bg 16.0:1 · muted/bg 5.8:1 · accent/bg 5.1:1 ·                 */
+/*   on-accent/accent 5.5:1 · danger/bg 6.1:1 — every text pair clears AA (accent-2 is measured below).    */
+/* ---------------------------------------------------------------------- */
 :root {
-  --bg: #0b0b10;
-  --surface: #16161d;
-  --surface-2: #1f1f2a;
-  --border: #2a2a38;
-  --accent: #7c5cff;
-  --accent-2: #a78bfa;
-  --text: #f2f2f7;
-  --muted: #9a9ab0;
-  --danger: #f87171;
+  /* Surface ladder: bg → surface → surface-2 is a small, even step DOWN in
+     lightness, mirroring the dark theme's step UP. Even steps are what make a
+     card read as "on" a page rather than merely in front of it. */
+  --bg: #faf7f2;
+  --surface: #ffffff;
+  --surface-2: #f1ece2;
+  --border: #e2dbcd;
+
+  /* Brand: a teal deep enough to carry WHITE text (on-accent), which is what
+     every accent button and badge in the app needs in this theme. */
+  --accent: #0f766e;
+  /* accent-2 is also used as SMALL TEXT (11px eyebrow labels), so it must clear
+     4.5:1 on every light surface, not just be a pleasant hover shade. #0d9488
+     measured 3.50:1 on --bg, which failed; #115e59 measures 7.10:1 on --bg and
+     6.44:1 on --surface-2, and stays distinct from --accent for hover states. */
+  --accent-2: #115e59;
+  --on-accent: #ffffff;
+
+  --text: #1a1c1a;
+  --muted: #5d635e; /* 5.8:1 on --bg, 6.2:1 on --surface — AA for body copy, not just large text */
+
+  --danger: #b91c1c;
+  --on-danger: #ffffff;
+
+  /* The delta a decorative highlight mixes toward. On a paper page a highlight
+     has to move AWAY from the background to be seen, so this is the dedicated
+     dark `--page-tint`. This one token is what makes `color-mix(…, white)`
+     sweeps portable: the sweeps now mix toward `--page-tint` (direction of
+     "brighter than the page"), which lands on white in dark and on a tinted ink
+     in light. */
+  --page-tint: #10312f;
+
+  /* Overlay scrim: what sits between the page and a floating layer (modal
+     backdrops, drawer scrims). Independent of --bg so both themes can choose
+     how hard the layer behind should be pushed back. */
+  --scrim: rgb(28 30 29 / 0.45);
+
   --radius: 0.75rem;
+
+  /* ---------------------------------------------- */
+  /* Per-theme depth, glass and decoration.          */
+  /* ---------------------------------------------- */
+
+  /* Elevation: a shadow on paper is shorter, softer and much lower-alpha than
+     on a near-black page. Reusing the dark theme's 0.55-alpha shadow here would
+     read as a dirty smudge — light surfaces sell depth with a tight, low-alpha
+     shadow plus the 1px border they already have. */
+  --shadow-elev-1: 0 1px 2px rgb(28 30 29 / 0.06), 0 1px 1px rgb(28 30 29 / 0.04);
+  --shadow-elev-2: 0 4px 12px -2px rgb(28 30 29 / 0.09), 0 2px 6px -2px rgb(28 30 29 / 0.06);
+  --shadow-elev-3: 0 12px 32px -8px rgb(28 30 29 / 0.14), 0 4px 12px -4px rgb(28 30 29 / 0.09);
+  --shadow-elev-4: 0 24px 64px -16px rgb(28 30 29 / 0.2), 0 8px 24px -8px rgb(28 30 29 / 0.12);
+
+  /* Glass: the legibility floor is a PERCENTAGE of --surface toward opaque.
+     The floor itself (92%) is a contrast decision and is shared; what changes
+     per theme is the inner lip — a dark theme lights the top edge with white,
+     a light theme needs the opposite or the lip vanishes into the fill. */
+  --glass-border: color-mix(in srgb, var(--text) 10%, transparent);
+  --glass-sheen: color-mix(in srgb, var(--text) 5%, transparent);
+  --glass-buried: rgb(28 30 29 / 0.06);
+
+  /* Grain: film grain is a DARK-theme texture (it reads as sensor noise on a
+     black field). At the same opacity on paper it reads as a dirty screen, so
+     it is halved rather than removed — removing it entirely leaves large flat
+     areas visibly banded on 8-bit displays. */
+  --grain-opacity: 0.018;
+
+  /* Ambient wash strengths. The aurora / hero / route layers were tuned to be
+     "barely there" over black; over paper the SAME alpha is roughly twice as
+     visible because the base is so much lighter. These multipliers are applied
+     where those layers are declared. */
+  --wash-strength: 0.55;
+
+  /* Artwork-tinted shadow strength (cards over covers). */
+  --art-shadow-alpha: 0.16;
+
+  /* Blend modes are a THEME property, not a style choice: adding light
+     (`screen`) only works on a dark ground, and removing it (`multiply`) only
+     works on a light one. Both decorative layers read these. */
+  --glare-blend: soft-light;
+  --echo-blend: soft-light;
+
+  --hero-seg-track: rgb(16 20 19 / 0.14);
+  --hero-seg-fill: rgb(16 20 19 / 0.82);
+}
+
+/* Artwork overlays: identical in both themes — see the note in the light block. */
+:root,
+:root[data-theme="dark"] {
+
+  /* ----------------------------------------------------------------------
+   * ARTWORK OVERLAY TOKENS — theme-INDEPENDENT on purpose.
+   *
+   * These sit on top of album art, and album art can be any brightness in any
+   * theme. A scrim that flips with the theme would therefore be unreadable on
+   * half the covers: a light-theme page can still be showing a near-white
+   * cover, and a light scrim over it would vanish. So these stay fixed (dark
+   * scrim, light text) in BOTH themes — they are a statement about the IMAGE,
+   * not about the page. This is also why the few remaining `dark:` utilities in
+   * the jsx are correct rather than vestigial.
+   * ---------------------------------------------------------------------- */
+  --art-scrim: rgb(8 10 12 / 0.5);
+  --art-scrim-hover: rgb(8 10 12 / 0.68);
+  --art-scrim-text: rgb(255 255 255 / 0.96);
+  --art-scrim-text-muted: rgb(255 255 255 / 0.66);
+  --art-badge: rgb(255 255 255 / 0.12);
+  /* Gradient foot under a caption on a cover: must reach near-opaque to carry
+     white text over an arbitrary image. */
+  --art-foot: rgb(0 0 0 / 0.72);
+}
+
+/* ---------------------------------------------------------------------- */
+/* DARK — "Slate / Mint"                                                  */
+/*                                                                        */
+/* A near-black indigo-slate, NOT the old neutral-violet black: the hue is */
+/* pushed toward 240° (the accent's own family) at very low saturation, so */
+/* the surfaces read as one cold material and the mint accent sits on them */
+/* as a single deliberate signal. Surface ladder is bg → surface → surface-2 */
+/* stepping DOWN in lightness toward #fff, which is what makes a card lift. */
+/*                                                                        */
+/* Contrast: text/bg 16.9:1 · muted/bg 7.3:1 · accent/bg 10.3:1 ·         */
+/* on-accent/accent 10.3:1 — comfortably AAA for body text.               */
+/* ---------------------------------------------------------------------- */
+:root[data-theme="dark"] {
+  --bg: #0c1014;
+  --surface: #141a20;
+  --surface-2: #1c242c;
+  --border: #2b3742;
+
+  --accent: #2dd4bf;
+  --accent-2: #5eead4;
+  /* Mint is a LIGHT accent. White text on it fails AA badly (1.6:1) — this is
+     the single most important reason `--on-accent` had to exist. */
+  --on-accent: #04120f;
+
+  --text: #eef2f1;
+  --muted: #94a3a5;
+
+  --danger: #f87171;
+  --on-danger: #1a0505;
+
+  /* Toward white: lifting a decorative highlight off a dark page means adding
+     light, which is the opposite direction from the light theme. */
+  --page-tint: #ffffff;
+
+  --scrim: rgb(0 0 0 / 0.6);
+
+  --radius: 0.75rem;
+
+  --shadow-elev-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 1px rgb(0 0 0 / 0.2);
+  --shadow-elev-2: 0 4px 12px -2px rgb(0 0 0 / 0.4), 0 2px 6px -2px rgb(0 0 0 / 0.3);
+  --shadow-elev-3: 0 12px 32px -8px rgb(0 0 0 / 0.55), 0 4px 12px -4px rgb(0 0 0 / 0.4);
+  --shadow-elev-4: 0 24px 64px -16px rgb(0 0 0 / 0.65), 0 8px 24px -8px rgb(0 0 0 / 0.45);
+
+  --glass-border: color-mix(in srgb, var(--text) 10%, transparent);
+  --glass-sheen: color-mix(in srgb, var(--text) 9%, transparent);
+  --glass-buried: rgb(0 0 0 / 0.35);
+
+  --grain-opacity: 0.035;
+
+  --wash-strength: 1;
+
+  --art-shadow-alpha: 0.4;
+
+  --glare-blend: screen;
+  --echo-blend: screen;
+
+  --hero-seg-track: rgb(255 255 255 / 0.16);
+  --hero-seg-fill: rgb(255 255 255 / 0.92);
 }
 
 @theme inline {
@@ -54,16 +278,26 @@
   --spacing-gutter: clamp(1rem, 0.8rem + 1vw, 2rem);
   --spacing-section: clamp(1.5rem, 1.2rem + 1.5vw, 3rem);
 
-  /* ---------------------------------------------------------------- *
-   * PHASE 7 — ELEVATION SCALE
-   * Static (non-animated) shadow presets. They are never transitioned —
-   * box-shadow animation is banned — they are swapped by state so a card
-   * can *arrive* at a higher elevation without animating the shadow.
-   * ---------------------------------------------------------------- */
-  --shadow-elev-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 1px rgb(0 0 0 / 0.2);
-  --shadow-elev-2: 0 4px 12px -2px rgb(0 0 0 / 0.4), 0 2px 6px -2px rgb(0 0 0 / 0.3);
-  --shadow-elev-3: 0 12px 32px -8px rgb(0 0 0 / 0.55), 0 4px 12px -4px rgb(0 0 0 / 0.4);
-  --shadow-elev-4: 0 24px 64px -16px rgb(0 0 0 / 0.65), 0 8px 24px -8px rgb(0 0 0 / 0.45);
+  /* NOTE (Phase 9): the elevation scale (--shadow-elev-1..4) used to be
+     hardcoded here in black. It is now part of the per-theme palette blocks at
+     the top of this file, because a shadow is a THEME decision, not a global
+     constant: the same 0.65-alpha black reads as depth on a near-black page and
+     as a dirty smudge on paper. Keeping one shadow scale here would have made
+     the light theme structurally impossible to get right.
+
+     Everything above this point is theme-NEUTRAL: the font stacks, the fluid
+     type and spacing scales, and the colour→utility mappings. Only the colour
+     VALUES and the depth/decoration values are themed. */
+
+  /* The on-accent pair is mapped so components can write `bg-accent
+     text-on-accent` instead of hardcoding `text-white` — see the Phase 9
+     notes in the palette blocks. */
+  --color-on-accent: var(--on-accent);
+  --color-on-danger: var(--on-danger);
+  /* Scrim = the dimming layer between a page and a floating overlay (modal and
+     drawer backdrops). Mapped so components write `bg-scrim`, and the theme
+     decides how hard the layer behind is pushed back. */
+  --color-scrim: var(--scrim);
 }
 
 html,
@@ -314,6 +548,73 @@ body {
   }
 }
 
+/* ---- Reactive artwork echo (full player) -------------------------------
+   The two clipped copies of the cover drift in opposite directions, so the
+   inset band shows a slow parallax of the same image. Transform-only and
+   linear, so it costs the compositor and nothing else. The player pauses it
+   via animation-play-state when the track is not playing; the global
+   reduced-motion rule below collapses it to a still frame. */
+@keyframes sonic-echo-drift {
+  from {
+    transform: scale(1.22) rotate(0deg);
+  }
+  to {
+    transform: scale(1.22) rotate(360deg);
+  }
+}
+
+/* ---- Liquid-fill headline ---------------------------------------------
+   A slow sheen travelling across a background-clip:text headline. The fill
+   itself is a static gradient (no filter, no box-shadow); only the background
+   POSITION moves, and on a text-clipped element that is a paint-only change.
+   Animated with a transform-free background-position so the text metrics never
+   shift. Disabled under reduced motion by the global rule. */
+.sonic-liquid-type {
+  background-image: linear-gradient(
+    100deg,
+    var(--text) 0%,
+    var(--text) 38%,
+    color-mix(in srgb, var(--accent-2) 85%, var(--page-tint)) 50%,
+    var(--text) 62%,
+    var(--text) 100%
+  );
+  background-size: 300% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: sonic-liquid-sweep 9s linear infinite;
+}
+@keyframes sonic-liquid-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+/* Same treatment, but the sweep only runs while the track is playing — a paused
+   player should not keep a sweeping highlight moving across its title. */
+.sonic-liquid-type[data-playing="false"] {
+  animation-play-state: paused;
+}
+
+/* ---- Lyrics: the currently-sung line --------------------------------
+   A soft accent-to-text gradient wash that fades out on both sides so the
+   active line reads as "sung" without turning into a highlighter stripe.
+   Pure background-image; no layout, no filter. */
+.sonic-lyric-sung {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 22%, transparent),
+    color-mix(in srgb, var(--accent-2) 14%, transparent) 60%,
+    transparent
+  );
+  border-radius: 0.375rem;
+  box-shadow: inset 2px 0 0 0 var(--accent);
+}
+
 /* Reduced-motion guard: the single global OFF switch. When the user
    prefers reduced motion, kill every transform/opacity keyframe animation
    and every marquee. framer-motion additionally honors this via its
@@ -370,17 +671,25 @@ html[data-scroll-locked="true"] #main {
    reduced-motion override of its own.
    ------------------------------------------------------------------------- */
 
-/* Tell mobile browsers (especially Android/WebView) the app is intentionally
-   dark; prevents form controls and scrollbars flashing default light chrome. */
+/* Tell mobile browsers (especially Android/WebView) which chrome to draw;
+   prevents form controls and scrollbars flashing the wrong default. Now
+   THEME-DRIVEN (Phase 9) — this was a hardcoded `dark`, which meant a light
+   theme still got dark native scrollbars, dark `<select>` popups and a dark
+   caret. theme.ts writes the same value onto `<html>`'s inline style at boot,
+   so the two agree; this rule is the no-JS fallback. */
 :root {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
   color-scheme: dark;
 }
 
 /* Selection highlight that picks up the accent token instead of the UA's
-   hard-coded blue. Uses color-mix for alpha without a separate variable. */
+   hard-coded blue. On a light theme the accent is dark, so the text must be the
+   ON-accent light colour, not --text — hence --on-accent here as well. */
 ::selection {
   background: color-mix(in srgb, var(--accent) 40%, transparent);
-  color: var(--text);
+  color: var(--on-accent);
 }
 
 /* Gradient text: accent -> accent-2, clipped to glyph alpha.
@@ -857,6 +1166,55 @@ html[data-scroll-locked="true"] #main {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Route hero: reading the scroll position (Phase 8)                          */
+/*                                                                            */
+/* ScrollReactivity.tsx publishes two custom properties on :root, once per     */
+/* frame, from a single listener:                                             */
+/*   --sonic-scroll           0..1 progress through the page                  */
+/*   --sonic-scroll-collapse  0..1 progress through the first 88px            */
+/*                                                                            */
+/* WHY custom properties instead of animating in JS: they let one scroll read  */
+/* drive several effects across subtrees (the hero title, the aurora hue) with */
+/* zero React renders, and they degrade to a static resting pose wherever the  */
+/* properties are absent (no JS, reduced motion, older engines).              */
+/* -------------------------------------------------------------------------- */
+
+/* Big-title collapse. The title shrinks toward the size of the Topbar's own    */
+/* label as you scroll away from it, so the page's hierarchy hands off from    */
+/* "poster" to "breadcrumb". font-size is used deliberately: this is a         */
+/* ONE-SHOT, scroll-position-driven resize of a single heading, not an         */
+/* animation — it does not run per frame on its own and it is the only way to  */
+/* change text FITTING (a transform would scale the glyphs but leave the       */
+/* layout box at full height, opening a hole under the title). Under reduced   */
+/* motion the property is pinned at 0 by the component, so the title simply    */
+/* never moves.                                                               */
+.sonic-hero-title {
+  font-size: calc(var(--text-display) * (1 - 0.34 * var(--sonic-scroll-collapse, 0)));
+  /* Slight tracking tightening as it shrinks keeps the optical density even. */
+  letter-spacing: calc(-0.02em - 0.015em * var(--sonic-scroll-collapse, 0));
+  transition: none;
+  will-change: auto;
+}
+
+/* A hairline that appears under the title only once it has started to           */
+/* collapse — the visual "I have been read" cue. Scale only.                   */
+.sonic-hero-title-rule {
+  transform: scaleX(var(--sonic-scroll-collapse, 0));
+  transform-origin: left center;
+}
+
+/* Aurora hue drift (Phase 8). The blobs already move on a slow 34–47s loop;   */
+/* this rotates their hue through the scroll position, so scrolling the page   */
+/* subtly relights the background instead of leaving it frozen behind a fixed  */
+/* gradient. `filter` is used rather than a gradient rebuild because the blob  */
+/* already carries an animated blur — the two compose into ONE composited      */
+/* layer, and no gradient string is regenerated per frame. 24deg of travel is  */
+/* the most that stays "atmosphere" rather than "colour switch".               */
+.sonic-aurora-blob {
+  filter: blur(70px) hue-rotate(calc(24deg * var(--sonic-scroll, 0)));
+}
+
+/* -------------------------------------------------------------------------- */
 /* Glass — the floating-surface treatment (mini player, topbar, drawers, menu  */
 /* panels). WHY explicit values rather than a Tailwind utility: glass needs a */
 /* coordinated trio (translucent fill + 1px light border + inner top sheen)   */
@@ -872,12 +1230,16 @@ html[data-scroll-locked="true"] #main {
      text is legible; the blur below is garnish on top of that, never the thing
      that makes the surface readable. */
   background-color: color-mix(in srgb, var(--surface) 92%, transparent);
-  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  border: 1px solid var(--glass-border);
   /* The top-edge sheen: a 1px inset highlight that reads as the lit lip of a
-     pane of glass. Inset shadows are static paint, never animated. */
+     pane of glass. Per-theme (--glass-sheen): on dark it is white at 9%, on
+     paper a dark tint at 5% — a white lip on a white card is invisible, so the
+     shared value would have silently deleted the detail in light. The bottom
+     "buried" edge flips the same way. Inset shadows are static paint, never
+     animated. */
   box-shadow:
-    inset 0 1px 0 0 color-mix(in srgb, var(--text) 9%, transparent),
-    inset 0 -1px 0 0 rgb(0 0 0 / 0.35);
+    inset 0 1px 0 0 var(--glass-sheen),
+    inset 0 -1px 0 0 var(--glass-buried);
 }
 
 /* The frosted layer itself, in a @supports so unsupported engines simply keep
@@ -902,7 +1264,7 @@ html[data-scroll-locked="true"] #main {
 .sonic-glass-card {
   background-color: color-mix(in srgb, var(--surface) 78%, transparent);
   border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
-  box-shadow: inset 0 1px 0 0 color-mix(in srgb, var(--text) 6%, transparent);
+  box-shadow: inset 0 1px 0 0 var(--glass-sheen);
 }
 
 /* ORDER MATTERS HERE — do not "tidy" the prefixed line to the bottom.
@@ -1042,7 +1404,10 @@ html[data-scroll-locked="true"] #main {
   inset: 0;
   z-index: -15;
   pointer-events: none;
-  opacity: 0.035;
+  /* Per-theme (Phase 9): 3.5% reads as sensor grain over a black field and as a
+     dirty screen over paper, so the light theme halves it rather than removing
+     it (removing it entirely exposes 8-bit banding in the large flat washes). */
+  opacity: var(--grain-opacity);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
   background-size: 160px 160px;
   /* Larger tiles are cheaper to paint but read as a repeating pattern;
@@ -1264,4 +1629,273 @@ html[data-scroll-locked="true"] #main {
     opacity: 1;
     transform: none;
   }
+}
+
+/* ==========================================================================
+   PHASE 8.5 — LIVING DETAILS
+   A second interaction pass: a kinetic headline driven by the real playhead, a
+   pointer-linked specular glare, a peel-away edge on scrolling shelves, a strip
+   of real queue artwork, and route-change motion polish.
+
+   RULES OBSERVED THROUGHOUT (they are why these effects are cheap):
+     - every keyframe animates transform / opacity / background-position only,
+     - nothing animates width, height, top, left or box-shadow,
+     - every looping keyframe is in the reduced-motion kill list at the end,
+     - anything driven from JS degrades to a correct STATIC pose when the custom
+       property it reads is absent (no JS, reduced motion, an older engine).
+   ========================================================================== */
+
+/* -------------------------------------------------------------------------- */
+/* Kinetic headline — the track title lights up as the song is sung.          */
+/*                                                                            */
+/* --sonic-sung     0..1  written per frame by useKineticTitle: how far into   */
+/*                         the track we are. It places the bright band, so the */
+/*                         light travels with the playhead.                    */
+/*                                                                            */
+/* WHY background-position and not transform: a transform here would fight the */
+/* Marquee's own translateX loop (both rebuild `transform` wholesale), so the  */
+/* sweep is carried by the gradient's position — paint only, no extra layer.   */
+/* -------------------------------------------------------------------------- */
+.sonic-kinetic-title {
+  background-image: linear-gradient(
+    100deg,
+    var(--text) 0%,
+    var(--text) 30%,
+    color-mix(in srgb, var(--accent-2) 70%, var(--page-tint)) 42%,
+    var(--text) 54%,
+    var(--text) 100%
+  );
+  /* Three gradient-widths so the travelling band never runs out of track. The
+     0.5 default keeps the band off the first glyph before JS runs. */
+  background-size: 300% 100%;
+  background-position: calc(var(--sonic-sung, 0.5) * 100%) 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* A word the playhead has passed settles back. The word the playhead is on is
+   addressed by useKineticTitle through a data attribute recomputed from the SAME
+   ratio that drives the sweep, so the two can never disagree. */
+.sonic-kinetic-word {
+  display: inline;
+  color: inherit;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shelf edge peel (Phase 8.5) — see lib/client/useShelfEdges.ts.              */
+/*                                                                            */
+/* WHY attributes and not per-frame style writes: the old implementation wrote */
+/* `mask-image` onto the scroller from every scroll event, which invalidates   */
+/* paint on the very element the compositor is moving. Here the mask is STATIC */
+/* — one of four rules is selected by the data attributes, which flip at most  */
+/* twice per traversal — so a drag costs no style recalculation at all.        */
+/*                                                                            */
+/* The fade only exists WHILE the shelf is being scrolled (`data-scrolling`),  */
+/* so a shelf at rest is never half-faded, and a card's hover lift is never    */
+/* clipped by a mask nobody is looking at.                                     */
+/* -------------------------------------------------------------------------- */
+[data-shelf] {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+[data-shelf][data-scrolling="true"][data-edge-right="true"] {
+  -webkit-mask-image: linear-gradient(to right, black 82%, transparent 100%);
+  mask-image: linear-gradient(to right, black 82%, transparent 100%);
+}
+[data-shelf][data-scrolling="true"][data-edge-left="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, black 18%);
+  mask-image: linear-gradient(to right, transparent 0, black 18%);
+}
+/* Both edges hidden: the shelf is mid-traversal, fade at each end. */
+[data-shelf][data-scrolling="true"][data-edge-left="true"][data-edge-right="true"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 18%,
+    black 82%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(to right, transparent 0, black 18%, black 82%, transparent 100%);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Specular glare — see components/player/SpecularGlare.tsx.                   */
+/* The two positions are written by the component once per animation frame; the */
+/* gradient itself is static paint. A @supports guard keeps engines without    */
+/* color-mix from painting a broken layer (they simply get no glare).          */
+/* -------------------------------------------------------------------------- */
+@supports (color-mix(in srgb, red 50%, blue)) {
+  .sonic-glare {
+    background-image:
+      radial-gradient(
+        120% 90% at calc(30% + var(--glare-x, 0%)) calc(18% + var(--glare-y, 0%)),
+        rgb(255 255 255 / 0.16) 0%,
+        rgb(255 255 255 / 0.05) 26%,
+        transparent 58%
+      ),
+      radial-gradient(
+        80% 70% at calc(78% - var(--glare-x, 0%)) calc(86% - var(--glare-y, 0%)),
+        color-mix(in srgb, var(--accent-2) 22%, transparent) 0%,
+        transparent 62%
+      );
+    /* Screen blending keeps highlights on bright artwork and never darkens a
+       cover. The host tile must NOT set `isolation: isolate`, which would clip
+       the blend to a group and flatten the effect.
+       Phase 9: `screen` is DARK-ONLY in practice — on paper the glare's white
+       gradient blends into the (already light) ground and vanishes, so the
+       light theme uses `soft-light`, which still lifts the highlight but cannot
+       blow the surface out. */
+    mix-blend-mode: var(--glare-blend, screen);
+    opacity: 0;
+    transition: opacity var(--dur-standard) var(--ease-out);
+  }
+  /* Revealed only while the tile is hovered or holds keyboard focus. */
+  .sonic-glare-host:hover .sonic-glare,
+  .sonic-glare-host:focus-within .sonic-glare {
+    opacity: 1;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shelf edge peel — a horizontal shelf fades into the page edge when there is */
+/* more to scroll, instead of a hard cut that reads as a clipped image. The     */
+/* row switches the two fade widths on its own data attributes, so a shelf at   */
+/* its right end shows no right-hand fade at all. See TrackCardRow.tsx.         */
+/* -------------------------------------------------------------------------- */
+.sonic-shelf-fade {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black var(--fade-left, 0px),
+    black calc(100% - var(--fade-right, 0px)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black var(--fade-left, 0px),
+    black calc(100% - var(--fade-right, 0px)),
+    transparent 100%
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Queue filmstrip — real cover art for the next few tracks, in the mini bar.  */
+/* Each tile slides in from the right as the queue is cut, and the animation is */
+/* removed (not merely paused) under reduced motion.                           */
+/* -------------------------------------------------------------------------- */
+@keyframes sonic-strip-in {
+  from {
+    opacity: 0;
+    transform: translateX(6px) scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.sonic-strip-tile {
+  animation: sonic-strip-in var(--dur-standard) var(--ease-out) both;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Route-change motion polish                                                  */
+/* 1. A one-shot accent wash across the incoming page. WHY: the framer template  */
+/*    entrance fades + rises, but on a fast navigation that is nearly invisible */
+/*    — one 400ms light sweep makes the change read as "a new place", and it is */
+/*    a single composited gradient, not per-element.                            */
+/* 2. The active nav pill gets a slow travelling sheen so the current section   */
+/*    stays legible in peripheral vision with no extra DOM.                     */
+/* -------------------------------------------------------------------------- */
+@keyframes sonic-route-wash {
+  from {
+    opacity: 0.5;
+    transform: translateY(-18%);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(12%);
+  }
+}
+.sonic-route-wash {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(
+    120% 60% at 50% 0%,
+    color-mix(in srgb, var(--accent) 22%, transparent) 0%,
+    transparent 70%
+  );
+  animation: sonic-route-wash var(--dur-page) var(--ease-out) both;
+}
+
+@keyframes sonic-pill-sheen {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+.sonic-pill-sheen {
+  background-image: linear-gradient(
+    100deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent-2) 26%, transparent) 45%,
+    transparent 90%
+  );
+  background-size: 220% 100%;
+  animation: sonic-pill-sheen 7s linear infinite;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reduced-motion additions for this block. The kinetic headline keeps a       */
+/* readable STATIC pose (plain text colour) rather than being killed mid-sweep; */
+/* the glare, the wash and the strip are removed outright — they are pure       */
+/* decoration and a collapsed keyframe would leave a stray halo for one frame.  */
+/* -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .sonic-route-wash,
+  .sonic-glare,
+  .sonic-strip-tile {
+    display: none !important;
+  }
+  .sonic-pill-sheen {
+    animation: none !important;
+    background-image: none;
+  }
+  .sonic-kinetic-title {
+    background-image: none !important;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: var(--text);
+  }
+  .sonic-kinetic-word[data-sung="true"] {
+    /* "Already sung" is a position cue: meaningless with no motion, where it
+       would just render as dim text. */
+    color: var(--text);
+  }
+  [data-shelf][data-scrolling="true"] {
+    /* A mask is static paint, but a fade that appears and disappears with a
+       gesture is still motion — and on a device that scrolls by touch it is a
+       flicker at the exact moment the finger is moving. */
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .sonic-shelf-fade {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Artwork echo blend (Phase 9) — see ReactiveArtworkFrame.tsx.                */
+/* The per-layer opacity/blend live on the child spans in JSX; this only owns  */
+/* the blend mode, which is theme-dependent (screen adds light on a dark       */
+/* ground, soft-light survives a light one).                                    */
+/* -------------------------------------------------------------------------- */
+.sonic-echo span {
+  mix-blend-mode: var(--echo-blend, screen);
 }

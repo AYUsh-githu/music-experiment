@@ -112,7 +112,7 @@ export default function Modal({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ duration: DUR.quick }}
-        className="absolute inset-0 h-full w-full cursor-default bg-black/70"
+        className="absolute inset-0 h-full w-full cursor-default bg-scrim"
       />
       {/* Dialog panel (dark theme tokens). Phase 1.5: subtle scale 0.98→1 +
           fade entrance (120ms — quick token), replacing the original literal
@@ -123,7 +123,7 @@ export default function Modal({
         initial={{ opacity: 0, scale: 0.98 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: DUR.instant, ease: EASE.out }}
-        className="relative w-full max-w-md rounded-xl border border-border bg-surface shadow-2xl shadow-black/50"
+        className="relative w-full max-w-md rounded-xl border border-border bg-surface shadow-[var(--shadow-elev-4)]"
       >
         {title && (
           <header className="flex items-center justify-between border-b border-border px-5 py-3">

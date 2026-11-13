@@ -30,9 +30,22 @@ interface TrackListProps {
   /** Fired per row with the row's track and its index in `tracks`. The index
       lets the consumer seed a playback queue starting at that position. */
   onPlay: (track: Track, index: number) => void;
+  /**
+   * Shared-element anchor (Phase 8): when set, the FIRST row's artwork carries
+   * `layoutId={`${layoutPrefix}-${trackId}`}` matching the Home shelf card the
+   * user came from, so framer projects one box from the pixel card into the
+   * full row instead of cross-fading two unrelated layouts.
+   *
+   * WHY OPT-IN: a layoutId must be unique in the tree at all times, and the
+   * Library page renders several lists at once (favorites + history). Only the
+   * caller knows which single list is the morph's target, and only the route
+   * the card links to should claim it — so the prefix is the caller's promise
+   * that "this is that destination". Unset ⇒ byte-identical rendering.
+   */
+  layoutPrefix?: string;
 }
 
-export default function TrackList({ tracks, onPlay }: TrackListProps) {
+export default function TrackList({ tracks, onPlay, layoutPrefix }: TrackListProps) {
   if (tracks.length === 0) {
     // EmptyState requires `title` (description is optional). Kept a single
     // labelled component so every empty search/collection reads the same.
@@ -48,7 +61,15 @@ export default function TrackList({ tracks, onPlay }: TrackListProps) {
             animate={{ opacity: 1, y: 0 }}
             transition={revealTransition(index)}
           >
-            <TrackRow track={track} index={index} onPlay={onPlay} />
+            <TrackRow
+              track={track}
+              index={index}
+              onPlay={onPlay}
+              // Only the first row participates: it is the one the shelf card
+              // visually corresponds to, and a second claim on the same id
+              // would make framer throw a duplicate-layoutId warning.
+              layoutId={layoutPrefix && index === 0 ? `${layoutPrefix}-${track.id}` : undefined}
+            />
           </motion.li>
         ))}
       </ul>

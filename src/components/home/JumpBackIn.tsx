@@ -33,6 +33,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import type { Track } from "@/lib/types";
 import type { TrackWithMeta } from "@/components/home/TrackCardRow";
 import { usePlayer } from "@/lib/client/PlayerContext";
@@ -60,8 +61,45 @@ interface JumpBackInProps {
 const SAMPLE = 24;
 /** Blend toward the brand accent so wildly different covers still cohere. */
 const BLEND = 0.25;
-/** Brand accent (#7c5cff in globals.css) - the blend destination. */
-const ACCENT: [number, number, number] = [124, 92, 255];
+/** Fallback blend destination, used only if `--accent` cannot be read (no
+ *  stylesheet yet, a detached document). These are the DARK theme's accent
+ *  values — deliberately: the tint is a shadow colour, and a shadow that
+ *  defaults to the light theme's dark teal would be indistinguishable from an
+ *  ordinary shadow on a dark page. */
+const ACCENT_FALLBACK: [number, number, number] = [45, 212, 191];
+
+/**
+ * Read the live `--accent` as an RGB triple (Phase 9).
+ *
+ * WHY runtime and not a constant: the accent is now THEMED, so a hardcoded
+ * violet would have tinted every artwork shadow with a colour the app no longer
+ * uses — and would have silently kept doing it after every future palette
+ * change. The var is read once per extraction (not per frame), so this costs
+ * one getComputedStyle call per cover, which is already dominated by the
+ * canvas decode it sits next to.
+ *
+ * `color-mix`-free and hex-only parsing: globals.css defines `--accent` as a
+ * plain 6-digit hex in both palettes. If that ever becomes `color-mix()` or
+ * `oklch()`, `getComputedStyle` resolves it to `rgb(...)` first, which the
+ * second branch below handles.
+ */
+function readAccentRgb(): [number, number, number] {
+  try {
+    if (typeof window === "undefined") return ACCENT_FALLBACK;
+    const raw = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    if (!raw) return ACCENT_FALLBACK;
+    const hex = /^#([0-9a-f]{6})$/i.exec(raw);
+    if (hex) {
+      const n = parseInt(hex[1], 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(raw);
+    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  } catch {
+    // Blocked stylesheet read: fall through to the constant.
+  }
+  return ACCENT_FALLBACK;
+}
 /** Bounded load: a hung decode must resolve (to null) instead of hanging. */
 const LOAD_TIMEOUT_MS = 8000;
 
@@ -100,8 +138,9 @@ async function extractArtworkColor(url: string): Promise<string | null> {
     }
     if (!best) return null;
     const [br, bg, bb] = best;
+    const accent = readAccentRgb();
     const mix = (c: number, a: number) => Math.round(c + (a - c) * BLEND);
-    return `rgb(${mix(br, ACCENT[0])} ${mix(bg, ACCENT[1])} ${mix(bb, ACCENT[2])})`;
+    return `rgb(${mix(br, accent[0])} ${mix(bg, accent[1])} ${mix(bb, accent[2])})`;
   } catch {
     // Canvas taint / decode edge case -> no tint rather than a broken hero.
     return null;
@@ -209,12 +248,13 @@ export default function JumpBackIn({ mostRecent, fallbackTrack, onPlay }: JumpBa
           <p className="text-sm text-muted">
             Nothing to jump back into yet - play something and it lands here.
           </p>
-          <a
+          {/* Next Link: client-side navigation keeps the player's audio alive. */}
+          <Link
             href="/search"
-            className="mt-4 inline-flex h-11 items-center gap-2 rounded-full bg-accent px-5 text-sm font-semibold text-white transition-transform duration-[var(--dur-micro)] ease-out active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+            className="mt-4 inline-flex h-11 items-center gap-2 rounded-full bg-accent px-5 text-sm font-semibold text-on-accent transition-transform duration-[var(--dur-micro)] ease-out active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
           >
             Find music
-          </a>
+          </Link>
         </div>
       </section>
     );
@@ -232,7 +272,7 @@ export default function JumpBackIn({ mostRecent, fallbackTrack, onPlay }: JumpBa
       <article
         style={tintVars}
         className={cn(
-          "group relative mt-3 overflow-hidden rounded-2xl border border-white/10",
+          "group relative mt-3 overflow-hidden rounded-2xl border border-border",
           "bg-surface sonic-card-shadow",
         )}
       >
@@ -284,9 +324,9 @@ export default function JumpBackIn({ mostRecent, fallbackTrack, onPlay }: JumpBa
                   visible state; the aria-current on the play button carries it
                   for assistive tech. */}
               {isCurrent && (
-                <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-black/70 to-transparent px-3 pb-2 pt-6">
+                <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-[var(--art-foot)] to-transparent px-3 pb-2 pt-6">
                   <EqualizerBars playing={playing} bars={3} />
-                  <span className="text-[11px] font-medium text-white/90">
+                  <span className="text-[11px] font-medium text-[var(--art-scrim-text)]">
                     {playing ? "Now playing" : "Paused"}
                   </span>
                 </span>
@@ -296,10 +336,10 @@ export default function JumpBackIn({ mostRecent, fallbackTrack, onPlay }: JumpBa
 
           {/* ----------------------------- meta ------------------------------ */}
           <div className="min-w-0 flex-1 pb-1">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white/85 backdrop-blur-sm">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--art-badge)] px-2.5 py-1 text-[11px] font-medium text-[var(--art-scrim-text)] backdrop-blur-sm">
               {isFallback ? "Trending now" : (featured.meta ? "Recently played" : "Jump back in")}
               {!isFallback && featured.meta && (
-                <span className="text-white/60">· {featured.meta}</span>
+                <span className="text-[var(--art-scrim-text-muted)]">· {featured.meta}</span>
               )}
             </span>
 
@@ -324,7 +364,7 @@ export default function JumpBackIn({ mostRecent, fallbackTrack, onPlay }: JumpBa
                 }
                 aria-current={isCurrent ? "true" : undefined}
                 className={cn(
-                  "inline-flex h-12 items-center gap-2 rounded-full bg-accent px-6 text-sm font-semibold text-white",
+                  "inline-flex h-12 items-center gap-2 rounded-full bg-accent px-6 text-sm font-semibold text-on-accent",
                   "shadow-lg shadow-accent/30 transition-[transform,opacity,background-color] active:scale-[0.97]",
                   "hover:bg-accent-2",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
@@ -345,12 +385,12 @@ export default function JumpBackIn({ mostRecent, fallbackTrack, onPlay }: JumpBa
                 {isPlayingCurrent ? "Pause" : "Play"}
               </button>
 
-              <a
+              <Link
                 href="/library"
-                className="inline-flex h-12 items-center rounded-full border border-white/15 px-5 text-sm font-medium text-text/90 transition-colors hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 focus-visible:ring-offset-2 focus-visible:ring-offset-bg active:scale-[0.97]"
+                className="inline-flex h-12 items-center rounded-full border border-border px-5 text-sm font-medium text-text/90 transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2 focus-visible:ring-offset-2 focus-visible:ring-offset-bg active:scale-[0.97]"
               >
                 Open library
-              </a>
+              </Link>
             </div>
           </div>
         </div>

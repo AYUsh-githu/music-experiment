@@ -152,7 +152,7 @@ export default function QueueDrawer({ open, onClose }: QueueDrawerProps) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: DUR.quick, ease: EASE.out }}
-            className="absolute inset-0 h-full w-full cursor-default bg-black/60"
+            className="absolute inset-0 h-full w-full cursor-default bg-scrim"
           />
           {/* Panel: bottom sheet on mobile (y, drag-to-dismiss), right rail on
               md+ (x). Sits above the tab bar via bottom-[52px]; desktop has no
@@ -512,7 +512,7 @@ function QueueRow({
           // toggle doesn't double-fire.
           data-sonic-playpause=""
           aria-label={isPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-white transition-transform hover:scale-105"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-transform hover:scale-105"
         >
           <span aria-hidden>{isPlaying ? "⏸" : "▶"}</span>
         </button>
@@ -615,7 +615,7 @@ function QueueRow({
             transition={{ duration: DUR.instant, ease: EASE.out }}
             onKeyDown={onMenuKeyDown}
             onMouseDown={(e) => e.stopPropagation()}
-            className="fixed z-[60] min-w-52 rounded-xl border border-border bg-surface py-1.5 shadow-2xl shadow-black/50"
+            className="fixed z-[60] min-w-52 rounded-xl border border-border bg-surface py-1.5 shadow-[var(--shadow-elev-4)]"
             style={{ top: placement?.top ?? -9999, left: placement?.left ?? -9999 }}
           >
             <QueueMenuItem onClick={() => runAndClose(onPlayNext)}>

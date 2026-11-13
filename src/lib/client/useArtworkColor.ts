@@ -25,8 +25,42 @@ const SAMPLE = 24;
 /** Blend factor toward the brand accent (§2.2). */
 const BLEND_TOWARD_ACCENT = 0.25;
 
-/** Brand accent to blend toward — mirrors --accent in globals.css (#7c5cff). */
-const ACCENT: [number, number, number] = [124, 92, 255];
+/** Blend destination if `--accent` cannot be read — the DARK theme's accent. */
+const ACCENT_FALLBACK: [number, number, number] = [45, 212, 191];
+/**
+ * Read the live `--accent` as an RGB triple (Phase 9).
+ *
+ * WHY at runtime and not as a constant: the accent is THEMED now. A hardcoded
+ * violet here would blend every artwork tint toward a colour the app no longer
+ * uses — the single most visible way this theme change could have half-landed,
+ * because artwork tints appear on covers, the player and the ambient backdrop.
+ *
+ * One `getComputedStyle` per extraction, which happens once per artwork URL
+ * (results are cached), so it is dwarfed by the canvas decode beside it.
+ *
+ * Both parsers exist because `getComputedStyle` returns the AUTHORED value for a
+ * custom property: globals.css defines `--accent` as a plain hex today, but if
+ * that ever becomes `color-mix()` or `oklch()`, browsers resolve it to
+ * `rgb(...)`/`color(...)` — the rgb branch keeps that working.
+ */
+function readAccentRgb(): [number, number, number] {
+  try {
+    if (typeof window === "undefined") return ACCENT_FALLBACK;
+    const raw = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    if (!raw) return ACCENT_FALLBACK;
+    const hex = /^#([0-9a-f]{6})$/i.exec(raw);
+    if (hex) {
+      const n = parseInt(hex[1], 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(raw);
+    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  } catch {
+    // Stylesheet unavailable: fall through to the constant.
+  }
+  return ACCENT_FALLBACK;
+}
+
 
 /** Hard timeout so a hung image decode can't leave the theme stale forever. */
 const LOAD_TIMEOUT_MS = 8000;
@@ -74,26 +108,28 @@ export function useArtworkColor(
       ? (id: number) => window.cancelIdleCallback(id)
       : (id: number) => window.clearTimeout(id);
 
+    // WHY settle(): exactly one outcome may win. Without clearing the bounded-load
+    // timer on success, it fired 13s later and reset a correct tint to null.
+    const settle = (color: string | null): void => {
+      window.clearTimeout(timeoutId);
+      if (!cancelled) onColorRef.current(color);
+    };
+
     const idleId = schedule(() => {
       void loadCorsImage(artworkUrl).then(
         (img) => {
-          if (cancelled) return;
           try {
-            onColorRef.current(extractColor(img));
+            settle(extractColor(img));
           } catch {
             // getImageData taint / any canvas failure → graceful no-tint.
-            onColorRef.current(null);
+            settle(null);
           }
         },
-        () => {
-          if (!cancelled) onColorRef.current(null);
-        },
+        () => settle(null),
       );
     });
     // Bounded load: if the CDN hangs, reset to null rather than staying stale.
-    timeoutId = window.setTimeout(() => {
-      if (!cancelled) onColorRef.current(null);
-    }, 5000 + LOAD_TIMEOUT_MS);
+    timeoutId = window.setTimeout(() => settle(null), 5000 + LOAD_TIMEOUT_MS);
 
     return () => {
       cancelled = true;
@@ -190,10 +226,11 @@ function extractColor(img: HTMLImageElement): string | null {
   // Blend 25% toward brand accent so wildly different artworks still feel
   // like one app (§2.2).
   const [br, bg, bb] = best;
+  const accent = readAccentRgb();
   const mixed: [number, number, number] = [
-    Math.round(br + (ACCENT[0] - br) * BLEND_TOWARD_ACCENT),
-    Math.round(bg + (ACCENT[1] - bg) * BLEND_TOWARD_ACCENT),
-    Math.round(bb + (ACCENT[2] - bb) * BLEND_TOWARD_ACCENT),
+    Math.round(br + (accent[0] - br) * BLEND_TOWARD_ACCENT),
+    Math.round(bg + (accent[1] - bg) * BLEND_TOWARD_ACCENT),
+    Math.round(bb + (accent[2] - bb) * BLEND_TOWARD_ACCENT),
   ];
 
   return `rgb(${mixed[0]} ${mixed[1]} ${mixed[2]})`;

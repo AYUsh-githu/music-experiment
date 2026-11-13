@@ -6,8 +6,44 @@ import { useEffect, useState } from "react";
 const SAMPLE = 24;
 /** Blend toward the brand accent so wildly different covers still cohere. */
 const BLEND = 0.25;
-/** Brand accent (#7c5cff in globals.css) — the blend destination. */
-const ACCENT: [number, number, number] = [124, 92, 255];
+/** Blend destination if `--accent` cannot be read. These are the DARK theme's
+ *  accent values — the tint is used as a glow over a dark cover, so the dark
+ *  accent is the safe default. */
+const ACCENT_FALLBACK: [number, number, number] = [45, 212, 191];
+/**
+ * Read the live `--accent` as an RGB triple (Phase 9).
+ *
+ * WHY at runtime and not as a constant: the accent is THEMED now. A hardcoded
+ * violet here would blend every artwork tint toward a colour the app no longer
+ * uses — the single most visible way this theme change could have half-landed,
+ * because artwork tints appear on covers, the player and the ambient backdrop.
+ *
+ * One `getComputedStyle` per extraction, which happens once per artwork URL
+ * (results are cached), so it is dwarfed by the canvas decode beside it.
+ *
+ * Both parsers exist because `getComputedStyle` returns the AUTHORED value for a
+ * custom property: globals.css defines `--accent` as a plain hex today, but if
+ * that ever becomes `color-mix()` or `oklch()`, browsers resolve it to
+ * `rgb(...)`/`color(...)` — the rgb branch keeps that working.
+ */
+function readAccentRgb(): [number, number, number] {
+  try {
+    if (typeof window === "undefined") return ACCENT_FALLBACK;
+    const raw = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    if (!raw) return ACCENT_FALLBACK;
+    const hex = /^#([0-9a-f]{6})$/i.exec(raw);
+    if (hex) {
+      const n = parseInt(hex[1], 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(raw);
+    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  } catch {
+    // Stylesheet unavailable: fall through to the constant.
+  }
+  return ACCENT_FALLBACK;
+}
+
 /** Bounded load: a hung decode must resolve (to null) rather than hang the hook. */
 const LOAD_TIMEOUT_MS = 8000;
 
@@ -78,8 +114,9 @@ async function extract(url: string): Promise<string | null> {
     }
     if (!best) return null;
     const [br, bg, bb] = best;
+    const accent = readAccentRgb();
     const mix = (c: number, a: number) => Math.round(c + (a - c) * BLEND);
-    return `rgb(${mix(br, ACCENT[0])} ${mix(bg, ACCENT[1])} ${mix(bb, ACCENT[2])})`;
+    return `rgb(${mix(br, accent[0])} ${mix(bg, accent[1])} ${mix(bb, accent[2])})`;
   } catch {
     // Canvas taint / decode edge case -> no tint rather than a broken hero.
     return null;

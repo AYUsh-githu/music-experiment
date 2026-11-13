@@ -21,7 +21,7 @@ import { useCallback } from "react";
 import { usePlayer } from "@/lib/client/PlayerContext";
 import { useSetArtworkColor } from "./ArtworkTheme";
 import { useArtworkColor } from "./useArtworkColor";
-import { setPlayState } from "./playState";
+import { setPlayState, setNowPlaying, setPlaybackMode } from "./playState";
 
 export default function ArtworkColorSync(): null {
   const { currentTrack } = usePlayer();
@@ -56,14 +56,43 @@ export default function ArtworkColorSync(): null {
  * nothing; playback logic is untouched — this only republishes a boolean.
  */
 export function PlayStateSync(): null {
-  const { playing } = usePlayer();
+  const { playing, currentTrack, repeat, shuffle } = usePlayer();
 
   useEffect(() => {
     setPlayState(playing);
   }, [playing]);
 
+  // Publish the now-playing summary too (Phase 8): the Shell's album-art rail
+  // sits above PlayerProvider and cannot call usePlayer(), but it needs to know
+  // WHICH track is loaded to show its lyrics. Same one-way mirror as the play
+  // flag above — no playback logic is touched, only a published description.
+  useEffect(() => {
+    setNowPlaying(
+      currentTrack
+        ? {
+            id: currentTrack.id,
+            title: currentTrack.title,
+            artist: currentTrack.artist,
+            artwork: currentTrack.artwork,
+          }
+        : null,
+    );
+  }, [currentTrack]);
+
+  // Publish the repeat/shuffle mode (Phase 8.5) on its own channel: the rail's
+  // caption re-reads it, but flipping shuffle must not repaint the cover. This
+  // is a read-only mirror of two reducer-owned fields — nothing is written back.
+  useEffect(() => {
+    setPlaybackMode({ repeat, shuffle });
+  }, [repeat, shuffle]);
+
   // Reset on unmount so a remounted tree does not inherit a stale "playing".
-  useEffect(() => () => setPlayState(false), []);
+  useEffect(() => {
+    return () => {
+      setPlayState(false);
+      setNowPlaying(null);
+    };
+  }, []);
 
   return null;
 }

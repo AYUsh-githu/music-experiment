@@ -160,7 +160,7 @@ function FilterChip({
           "flex h-8 items-center rounded-full px-4 text-xs font-semibold",
           "transition-colors duration-[var(--dur-micro)]",
           {
-            "bg-accent text-white": active,
+            "bg-accent text-on-accent": active,
             "border border-border bg-surface text-muted hover:border-accent/50 hover:text-text":
               !active,
           },
@@ -335,8 +335,11 @@ export default function SearchPage() {
     // because cleanup also runs for a benign dependency change (the debounce
     // settling on the query that was just submitted), and aborting there would
     // kill a request that is still the right one.
-    const generation = ++requestGeneration.current;
+    // WHY the bump is deferred past the duplicate check below: bumping on a
+    // duplicate pass orphaned the in-flight request, which then discarded its
+    // own result and left the page stuck on the skeleton.
     if (!q) {
+      ++requestGeneration.current;
       abortRef.current?.abort();
       // Forget the last run so re-typing the same text searches again.
       lastRunRef.current = null;
@@ -350,6 +353,7 @@ export default function SearchPage() {
     const last = lastRunRef.current;
     if (last && last.query === q && last.submitKey === submitKey) return;
     lastRunRef.current = { query: q, submitKey };
+    const generation = ++requestGeneration.current;
 
     // Supersede the previous request and take ownership of the in-flight slot.
     abortRef.current?.abort();
@@ -651,7 +655,7 @@ export default function SearchPage() {
               <button
                 type="button"
                 onClick={handleRetry}
-                className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-white transition-colors hover:bg-accent-2"
+                className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2"
               >
                 Try again
               </button>
@@ -661,7 +665,7 @@ export default function SearchPage() {
 
         {status.phase === "results" && tracks.length > 0 && (
           <Highlight query={resultQuery}>
-            <TrackList tracks={visibleTracks} onPlay={handlePlay} />
+            <TrackList tracks={visibleTracks} onPlay={handlePlay} layoutPrefix="shelf-trending" />
           </Highlight>
         )}
 
@@ -678,7 +682,7 @@ export default function SearchPage() {
               <button
                 type="button"
                 onClick={() => setFilter("all")}
-                className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-white transition-colors hover:bg-accent-2"
+                className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2"
               >
                 Show all results
               </button>

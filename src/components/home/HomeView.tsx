@@ -365,6 +365,11 @@ export default function HomeView() {
             // §2.3: Search is the route that lists more of what trending offers.
             showAllHref="/search"
             showAllLabel="Search for more"
+            // Phase 8 continuity: the first trending card's artwork flies into
+            // the matching row when the Search route opens. The prefix is
+            // shared with SearchRouteHero's TrackList `layoutPrefix`, and both
+            // ends only exist for a track that is in `trending` on both sides.
+            morphPrefix="shelf-trending"
           />
         </Reveal>
 
@@ -378,6 +383,8 @@ export default function HomeView() {
             // §2.3: the Library history tab is the full-list home for this shelf.
             showAllHref="/library"
             showAllLabel="Show all"
+            // Same continuity namespace, different destination (see above).
+            morphPrefix="shelf-history"
           />
         </Reveal>
 
