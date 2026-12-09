@@ -48,10 +48,18 @@ export function isTheme(value: unknown): value is Theme {
  *
  * `prefersLight` is passed in rather than read here so this stays a pure,
  * testable function with no `window` access.
+ *
+ * ⚠ THIS BODY MUST HAVE NO FREE VARIABLES. `ThemeScript.buildThemeScript()` splices
+ * `resolveTheme.toString()` into an inline `<head>` script, so any module binding it
+ * referenced — `isTheme`, `DEFAULT_THEME` — would be undefined at boot, the script's
+ * `try` would throw, and its `catch` would silently pin EVERY user to the dark
+ * fallback. That is what happened for six phases: a light-theme choice never
+ * survived a reload. The literals below are therefore deliberate, and the dev-mode
+ * guard in ThemeScript.tsx fails loudly if this ever grows a reference again.
  */
 export function resolveTheme(stored: unknown, prefersLight: boolean): Theme {
-  if (isTheme(stored)) return stored;
-  return prefersLight ? "light" : DEFAULT_THEME;
+  if (stored === "dark" || stored === "light") return stored;
+  return prefersLight ? "light" : "dark";
 }
 
 /**
@@ -68,6 +76,6 @@ export function resolveTheme(stored: unknown, prefersLight: boolean): Theme {
  * on purpose, and they are the topic of the Phase 9 journal entry.
  */
 export const THEME_COLOR: Record<Theme, string> = {
-  dark: "#0c1014",
+  dark: "#06111a",
   light: "#faf7f2",
 };

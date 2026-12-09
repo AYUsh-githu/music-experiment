@@ -1,42 +1,49 @@
 "use client";
 
 /**
- * Settings page (Phase 4 §4.3).
+ * Settings page (Phase 4 §4.3, restyled to the reference layout).
  *
- * Renders live controls bound to the app-settings store (src/lib/client/settings.ts):
- * playback quality, artwork size, and radio auto-play all write to the store and
- * take effect immediately. The "Danger zone" drives the library-clear
- * operations in src/lib/client/db.ts, each behind an accessible confirm dialog
- * with a brief disabled/pending state so a user can't double-fire a wipe.
+ * Everything on this page is bound to the real store
+ * (`src/lib/client/settings.ts`) — there is no decorative control here. The
+ * layout follows the reference: a headline row, a chip row that walks the page,
+ * then one panel per group with a live preview beside the appearance choices.
+ *
+ * WHAT THE MOCK OFFERS AND THIS PAGE DOES NOT, and why:
+ *  - "Accent Colour" swatches. `AppSettings` has no accent field, and the accent
+ *    is not a free variable: `globals.css` defines `--accent`, `--accent-2` and
+ *    `--on-accent` as a PAIR per theme, chosen so text on accent clears WCAG AA.
+ *    Six user-chosen colours would need six contrast-checked pairs and would
+ *    repaint the whole app, which is a design change, not a restyle. Ask and I
+ *    will build it as such.
+ *  - "Auto / follow system" theme. `theme.ts` documents the opposite decision in
+ *    so many words: "There is deliberately no 'system' option" — the OS
+ *    preference is honoured as the INITIAL default only, after which an explicit
+ *    choice wins, so the page never re-themes itself under the reader. Two
+ *    cards, two buttons.
+ *  - "Small / Medium / Large" artwork. The store's type is
+ *    `"small" | "large"`, and `Artwork` rewrites thumbnail URLs off it. A third
+ *    size means a new value in a public contract plus a fetch tier that no
+ *    source guarantees.
+ *  - "320 kbps / FLAC" quality tiers. `quality` is passed to `/api/stream` and
+ *    on to the sources as `best` or `low`; a source returns the format IT has.
+ *    There is no bitrate to pick, so the two real options are named for what
+ *    they do instead of for a number the app cannot honour.
+ *  - "Scan for new music", "Clear cache", "Uninstall Sonic". No such API, no
+ *    such cache, and a web page cannot uninstall itself. The destructive actions
+ *    that DO exist are here, in the Library section.
  *
  * WHY live (not form-save): settings are trivial scalar values that should apply
  * instantly — there's no "Save" to defer. `useAppSettings()` (a
  * useSyncExternalStore hook) keeps the controls' checked/selected state in sync
- * with what's actually persisted.
+ * with what's actually persisted, including from another tab.
  *
- * Wave 1 (defect 12): success/error feedback flows through the world-wide toast
- * system (toast.success / toast.error) instead of alert(); the default
- * confirmation frontier uses the accessible promise-based useDialog (defect 8)
- * rather than window.confirm.
- *
- * §4.3 / polish pass — PRESENTATION ONLY (no setting added, removed or rewired):
- *  - One page rhythm shared with Search and Library: the same h1 scale, a
- *    one-line subtitle, then sections that each own a heading, a card of rows
- *    and a one-line explanation of what the section does.
- *  - Rows are `group`s: a leading 36px icon tile, a two-line label
- *    (name + what it does), the control at the trailing edge. On a hover-capable
- *    pointer the row washes and a faint accent rail lights up — both are
- *    capability-gated with useCanHover (rule 2), so on touch the row is static
- *    and every control stays directly tappable. Nothing is hover-only.
- *  - Destruction is separated: the danger card states the consequence, each
- *    destructive action names exactly what it deletes, and the pending state is
- *    announced (aria-busy) as well as disabled.
- *  - The banner at the top is the ONE place the page explains it saves itself,
- *    so no individual row has to.
+ * Motion: colour and opacity only, plus the thumb of the switch. No layout
+ * animation, so a theme flip cannot reflow the page.
  */
 import { useId, useState } from "react";
-import type { ComponentType, ReactNode, SVGProps } from "react";
-import { useAppSettings } from "@/lib/client/settings";
+import type { ReactNode } from "react";
+import { DEFAULT_SETTINGS, useAppSettings } from "@/lib/client/settings";
+import { THEME_COLOR, type Theme } from "@/lib/client/theme";
 import {
   clearFavorites,
   clearHistory,
@@ -46,209 +53,142 @@ import {
 import { useDialog, type DialogApi } from "@/lib/client/useDialog";
 import { toast } from "@/lib/client/toast";
 import { useCanHover } from "@/hooks/useCanHover";
-import SettingsRouteHero from "@/components/settings/SettingsRouteHero";
-import Segmented from "@/components/ui/Segmented";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+import { useActiveSection } from "@/hooks/useActiveSection";
+import { APP_NAME, APP_VERSION } from "@/lib/appMeta";
+import Chip, { ChipRow } from "@/components/ui/Chip";
+import SettingsPreview from "@/components/settings/SettingsPreview";
+import {
+  BooleanToggle,
+  OptionCard,
+  OptionGroup,
+  PanelCard,
+  SettingsRow,
+  SettingsSection,
+  type IconComponent,
+} from "@/components/settings/SettingsBlocks";
 import { cn } from "@/components/track/cn";
 // Phase 1.1 icon set — section/row glyphs (read-only consumption).
 import {
   Check,
   Clock,
   Library,
-  Play,
-  Sparkle,
+  Moon,
   Queue,
+  Repeat,
+  Settings,
+  Sparkle,
+  Sun,
+  Waveform,
   X,
 } from "@/components/ui/icons";
 
-/* ------------------------------ primitives ------------------------------ */
-
-/** Icon components all come from ui/icons (SVGProps consumers). */
-type IconComponent = ComponentType<SVGProps<SVGSVGElement>>;
-
-type RowTone = "accent" | "muted" | "danger";
+/* ------------------------------ page map ------------------------------ */
 
 /**
- * Leading icon in a 36px rounded tile. Fragments (Sparkle) carry their own
- * <svg>, so a fragment and an icon component share one rendering path here.
+ * The chip row is a TABLE OF CONTENTS, not a filter: every section stays in the
+ * DOM and clicking a chip scrolls to it. A settings page that hides the option
+ * you came for behind the wrong tab is the failure mode this avoids, and the
+ * active chip comes from scroll position (`useActiveSection`) rather than from
+ * the last click, so it is true after a keyboard scroll too.
  */
-function RowIcon({ Icon, tone }: { Icon: IconComponent; tone: RowTone }) {
-  return (
-    <span
-      className={cn(
-        "grid h-9 w-9 shrink-0 place-items-center rounded-lg",
-        {
-          "bg-accent/15 text-accent": tone === "accent",
-          "bg-surface-2 text-muted": tone === "muted",
-          "bg-danger/15 text-danger": tone === "danger",
-        },
-      )}
-      aria-hidden
-    >
-      <Icon className="h-[18px] w-[18px]" />
-    </span>
-  );
-}
+const SECTIONS: readonly { id: string; label: string; icon: IconComponent }[] =
+  [
+    { id: "appearance", label: "Appearance", icon: Sparkle },
+    { id: "quality", label: "Music Quality", icon: Waveform },
+    { id: "autoplay", label: "Autoplay", icon: Queue },
+    { id: "library", label: "Library", icon: Library },
+    { id: "about", label: "About", icon: Settings },
+  ];
 
-/** Two-line label block: the setting name plus its one-line explanation. */
-function RowLabel({
-  label,
-  description,
-  htmlFor,
-}: {
-  label: string;
-  description?: string;
-  /** Associates the text with the control it labels, for assistive tech. */
-  htmlFor?: string;
-}) {
-  return (
-    <span className="min-w-0 flex-1">
-      <label htmlFor={htmlFor} className="block text-sm font-medium text-text">
-        {label}
-      </label>
-      {description && <span className="mt-0.5 block text-xs text-muted">{description}</span>}
-    </span>
-  );
-}
+/* ------------------------------ visuals ------------------------------ */
 
 /**
- * One settings row: icon + two-line label + control on the right. The hover
- * wash and the accent rail are capability-gated with useCanHover (rule 2) — on
- * touch devices the row is static and every control stays directly tappable;
- * nothing here is hover-only.
+ * A strip painted with the theme's REAL page ground (`THEME_COLOR`, the same
+ * constant that goes into `<meta name="theme-color">`), so the two cards show
+ * the two palettes rather than two words. Nothing here reads CSS custom
+ * properties: the point is to show the OTHER theme while the current one is
+ * applied, which tokens cannot do.
  */
-function SettingsRow({
-  icon,
-  tone = "muted",
-  label,
-  description,
-  htmlFor,
-  control,
-}: {
-  icon: IconComponent;
-  tone?: RowTone;
-  label: string;
-  description?: string;
-  htmlFor?: string;
-  control: ReactNode;
-}) {
-  const canHover = useCanHover();
+function ThemeVisual({ theme }: { theme: Theme }) {
+  const Icon = theme === "dark" ? Moon : Sun;
+  // Ink for the sample lines inside the strip. Literal because it sits ON the
+  // literal ground above it — a token would resolve to the active theme, not
+  // the one being previewed.
+  const ink =
+    theme === "dark" ? "rgba(237,244,249,0.30)" : "rgba(12,26,38,0.24)";
   return (
-    <div
-      className={cn(
-        "group/row relative flex items-center gap-4 px-4 py-3.5 sm:px-5",
-        canHover && "transition-colors duration-[var(--dur-micro)] hover:bg-surface-2",
-      )}
-    >
-      {/* Accent rail: a static 2px bar whose OPACITY animates on row hover. */}
+    <span className="flex items-center gap-2.5">
+      <span className="grid h-8 w-8 place-items-center rounded-full bg-surface-2 text-accent">
+        <Icon className="h-4 w-4" />
+      </span>
       <span
-        aria-hidden
-        className={cn(
-          "pointer-events-none absolute inset-y-2 left-0 w-0.5 rounded-full bg-accent",
-          "transition-opacity duration-[var(--dur-micro)]",
-          { "opacity-0 group-hover/row:opacity-100": canHover, "opacity-0": !canHover },
-        )}
-      />
-      <RowIcon Icon={icon} tone={tone} />
-      <RowLabel label={label} description={description} htmlFor={htmlFor} />
-      {control}
-    </div>
-  );
-}
-
-/** Section shell: heading + optional blurb + the card holding the rows. */
-function SettingsSection({
-  title,
-  description,
-  danger = false,
-  children,
-}: {
-  title: string;
-  description: string;
-  danger?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <section aria-label={title} className="mt-8">
-      <h2
-        className={cn("text-sm font-semibold uppercase tracking-wider", {
-          "text-danger": danger,
-          "text-muted": !danger,
-        })}
+        className="flex h-8 w-12 flex-col justify-center gap-1 rounded-md border border-border px-1.5"
+        style={{ backgroundColor: THEME_COLOR[theme] }}
       >
-        {title}
-      </h2>
-      <p className="mt-1 text-xs text-muted">{description}</p>
-      <div className="mt-3">{children}</div>
-    </section>
-  );
-}
-
-/** The card every section's rows sit in (matches Library's panel treatment). */
-function SettingsCard({ children }: { children: ReactNode }) {
-  return (
-    <div className="sonic-glass-card divide-y divide-border overflow-hidden rounded-xl">
-      {children}
-    </div>
-  );
-}
-
-/**
- * Boolean toggle (checkbox) for the radio / auto-play setting.
- *
- * WHY a visually-hidden native checkbox instead of `accent-[var(--accent)]`:
- * a styled switch needs a 44px target (rule 3) and a track/thumb that reads on
- * the dark surface, neither of which a UA checkbox offers. The real input keeps
- * its label — keyboard and screen-reader behavior are unchanged — while the
- * visible track animates ONLY the thumb's transform.
- */
-function BooleanToggle({
-  id,
-  checked,
-  onChange,
-}: {
-  id: string;
-  checked: boolean;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <span className="relative inline-flex shrink-0 items-center">
-      <input
-        id={id}
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        // `peer` must be the track's PRECEDING sibling for peer-focus-visible to
-        // resolve; the input is visually hidden but still in flow-adjacent DOM
-        // order, which is exactly what the peer variant needs.
-        className="peer sr-only"
-      />
-      {/* Track: color transition only, no size change. The focus ring comes from
-          the input via peer-focus-visible (the input itself is sr-only, so its
-          own outline would be invisible). */}
-      <span
-        aria-hidden
-        className={cn(
-          "flex h-6 w-11 items-center rounded-full border transition-colors duration-[var(--dur-standard)]",
-          "peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent-2",
-          {
-            "border-accent bg-accent": checked,
-            "border-border bg-surface-2": !checked,
-          },
-        )}
-      >
-        {/* Thumb: transform-only slide (x-axis), 18px inside a 24px track. */}
         <span
-          className={cn(
-            "mx-0.5 h-[18px] w-[18px] rounded-full bg-white shadow",
-            "transition-transform duration-[var(--dur-standard)] ease-out",
-            { "translate-x-[20px]": checked, "translate-x-0": !checked },
-          )}
+          className="block h-1 w-4/5 rounded-full"
+          style={{ backgroundColor: ink }}
+        />
+        <span
+          className="block h-1 w-3/5 rounded-full"
+          style={{ backgroundColor: ink }}
         />
       </span>
-      {/* 44px hit area around the 24px track — the label wrapper owns the click,
-          so this only has to widen the target, never receive it. */}
-      <span aria-hidden className="absolute -inset-y-2.5 -left-2 -right-2" />
     </span>
+  );
+}
+
+/**
+ * A sample list row at the tile size the setting actually produces (48px vs
+ * 64px, the numbers `SettingsRouteHero` previewed before). Drawn at 0.75 scale
+ * so both fit a card, but proportionally honest: Large is visibly two-thirds
+ * bigger than Small, exactly as it is in a real list.
+ */
+function ArtworkVisual({ size }: { size: "small" | "large" }) {
+  const box = size === "small" ? "h-9 w-9" : "h-12 w-12";
+  return (
+    <span className="flex items-center gap-2.5">
+      <span
+        className={cn(
+          "shrink-0 rounded-md bg-accent/20 ring-1 ring-inset ring-accent/45",
+          box,
+        )}
+      />
+      <span className="space-y-1.5">
+        <span className="block h-1.5 w-16 rounded-full bg-text/25" />
+        <span className="block h-1.5 w-10 rounded-full bg-muted/30" />
+      </span>
+    </span>
+  );
+}
+
+/** One line of the About panel: a term and the fact, as a definition list. */
+function Fact({ term, children }: { term: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-4">
+      <dt className="w-32 shrink-0 text-xs font-semibold uppercase tracking-wide text-muted">
+        {term}
+      </dt>
+      <dd className="min-w-0 flex-1 text-sm text-text">{children}</dd>
+    </div>
+  );
+}
+
+/* ------------------------------ primitives ------------------------------ */
+
+/** Small "saved automatically" reassurance — presentation, no behavior. */
+function AutoSaveNote() {
+  return (
+    <p className="z-in mt-4 flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-3 text-xs text-muted">
+      <span
+        className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/15 text-accent"
+        aria-hidden
+      >
+        <Check className="h-3.5 w-3.5" />
+      </span>
+      Changes apply and save instantly — there is nothing to submit.
+    </p>
   );
 }
 
@@ -329,7 +269,10 @@ function DangerButton({
         "focus-visible:outline-none",
       )}
     >
-      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-danger/15 text-danger" aria-hidden>
+      <span
+        className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-danger/15 text-danger"
+        aria-hidden
+      >
         <X className="h-[18px] w-[18px]" />
       </span>
       <span className="min-w-0 flex-1">
@@ -342,18 +285,6 @@ function DangerButton({
   );
 }
 
-/** Small "saved automatically" reassurance — presentation, no behavior. */
-function AutoSaveNote() {
-  return (
-    <p className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-3 text-xs text-muted">
-      <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/15 text-accent" aria-hidden>
-        <Check className="h-3.5 w-3.5" />
-      </span>
-      Changes apply and save instantly — there is nothing to submit.
-    </p>
-  );
-}
-
 /* -------------------------------- page -------------------------------- */
 
 export default function SettingsPage() {
@@ -363,6 +294,12 @@ export default function SettingsPage() {
   // below shares one "something is running" flag with aria-busy.
   const [clearing, setClearing] = useState(false);
 
+  const canHover = useCanHover();
+  const reducedMotion = usePrefersReducedMotion();
+  // Which section is on screen, so the chip row is a fact about the page rather
+  // than a memory of the last click.
+  const active = useActiveSection(SECTIONS.map((section) => section.id));
+
   // One id prefix per mount, so the label/control pairs stay unique even if the
   // route is mounted more than once in a test harness.
   const uid = useId();
@@ -371,88 +308,186 @@ export default function SettingsPage() {
   const radioId = `${uid}-radio`;
   const themeId = `${uid}-theme`;
 
+  const jumpTo = (id: string) => {
+    // `block:"start"` plus each section's scroll-mt lands the heading clear of
+    // the sticky top bar. Smooth unless the OS asks us not to.
+    document.getElementById(id)?.scrollIntoView({
+      behavior: reducedMotion ? "auto" : "smooth",
+      block: "start",
+    });
+  };
+
   return (
     <section className="mx-auto max-w-5xl">
-      {/* Route hero (Phase 7, Workstream B): shared page-header scale plus a
-          live preview of the artwork-size setting. Presentation only — it READS
-          the existing store through useAppSettings and writes nothing, and the
-          Segmented controls below remain the only writers. */}
-      <SettingsRouteHero />
+      {/* ---------- header: the same identity band Search and Library use ---------- */}
+      <header className="z-in flex items-center gap-4">
+        {/* Brand tile. Decorative: the h1 names the page, so the glyph carries no
+            label and no role. */}
+        <span
+          aria-hidden
+          className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl border border-accent/35 bg-surface/80"
+        >
+          <Settings className="h-7 w-7 text-accent" />
+        </span>
+        <div className="min-w-0">
+          <h1 className="sonic-type-display sonic-hero-title font-bold tracking-tight text-text">
+            Settings
+          </h1>
+          <p className="sonic-type-lead mt-1 text-muted">
+            Customize your {APP_NAME} experience.
+          </p>
+        </div>
+      </header>
+
+      {/* ---------- chip row: a table of contents, lit by scroll position ---------- */}
+      <ChipRow group="settings-sections">
+        <nav
+          aria-label="Jump to a settings section"
+          className="z-in sonic-edge-fade mt-5 flex items-center gap-2 snap-x snap-proximity overflow-x-auto pb-1"
+        >
+          {SECTIONS.map((section) => (
+            <Chip
+              key={section.id}
+              label={section.label}
+              icon={section.icon}
+              active={active === section.id}
+              onClick={() => jumpTo(section.id)}
+            />
+          ))}
+        </nav>
+      </ChipRow>
+
       <AutoSaveNote />
 
-      {/* ---------- Playback & interface ---------- */}
+      {/* ============================ Appearance ============================ */}
       <SettingsSection
-        title="Playback & interface"
-        description="How streams are fetched and how the app draws artwork."
+        id="appearance"
+        title="Appearance"
+        description="The two settings that change what the app looks like, and a live view of both."
       >
-        <SettingsCard>
-          {/* Theme (Phase 9) — first row, because it repaints everything below
-              it and is the one setting a user reaches for by feel rather than by
-              reading. It writes through the same store as every other row; the
-              store pushes `data-theme` onto <html> synchronously, so the palette
-              has already changed by the time the next frame paints. */}
-          <SettingsRow
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
+          <PanelCard
             icon={Sparkle}
-            tone="accent"
-            label="Theme"
-            description="Dark is built for low light; Light is a warm paper palette."
-            htmlFor={themeId}
-            control={
-              <Segmented
-                id={themeId}
-                label="Theme"
-                value={settings.theme}
-                options={[
-                  ["dark", "Dark"],
-                  ["light", "Light"],
-                ]}
-                onChange={(theme) => setSettings({ theme })}
+            title="Look and feel"
+            subtitle="Theme repaints the whole app immediately; artwork size changes every list tile."
+            footer="Both are stored in one preferences object on this device, and a second tab picks up the change as soon as it is written."
+          >
+            <h3 id={themeId} className="text-sm font-semibold text-text">
+              Theme mode
+            </h3>
+            <p className="mt-0.5 text-xs text-muted">
+              Dark is built for low light; Light is a warm paper palette.
+            </p>
+            <OptionGroup
+              labelledBy={themeId}
+              className="mt-3 grid-cols-1 min-[420px]:grid-cols-2"
+            >
+              <OptionCard
+                selected={settings.theme === "dark"}
+                onSelect={() => setSettings({ theme: "dark" })}
+                title="Dark"
+                note="The classic vibe"
+                visual={<ThemeVisual theme="dark" />}
               />
-            }
-          />
-          <SettingsRow
-            icon={Play}
-            tone="accent"
-            label="Playback quality"
-            description="Best streams at the highest available bitrate."
-            htmlFor={qualityId}
-            control={
-              <Segmented
-                id={qualityId}
-                label="Playback quality"
-                value={settings.quality}
-                options={[
-                  ["best", "Best"],
-                  ["low", "Low"],
-                ]}
-                onChange={(quality) => setSettings({ quality })}
+              <OptionCard
+                selected={settings.theme === "light"}
+                onSelect={() => setSettings({ theme: "light" })}
+                title="Light"
+                note="Bright & clean"
+                visual={<ThemeVisual theme="light" />}
               />
-            }
-          />
-          <SettingsRow
-            icon={Library}
-            tone="accent"
-            label="Artwork size"
-            description="Small loads lighter thumbnails throughout the app."
-            htmlFor={artworkId}
-            control={
-              <Segmented
-                id={artworkId}
-                label="Artwork size"
-                value={settings.artworkSize}
-                options={[
-                  ["large", "Large"],
-                  ["small", "Small"],
-                ]}
-                onChange={(artworkSize) => setSettings({ artworkSize })}
+            </OptionGroup>
+
+            <h3 id={artworkId} className="mt-6 text-sm font-semibold text-text">
+              Artwork size
+            </h3>
+            <p className="mt-0.5 text-xs text-muted">
+              Small loads lighter thumbnails and fits more rows on screen.
+            </p>
+            <OptionGroup
+              labelledBy={artworkId}
+              className="mt-3 grid-cols-1 min-[420px]:grid-cols-2"
+            >
+              <OptionCard
+                selected={settings.artworkSize === "small"}
+                onSelect={() => setSettings({ artworkSize: "small" })}
+                title="Small"
+                note="48px tiles"
+                visual={<ArtworkVisual size="small" />}
               />
-            }
-          />
+              <OptionCard
+                selected={settings.artworkSize === "large"}
+                onSelect={() => setSettings({ artworkSize: "large" })}
+                title="Large"
+                note="64px tiles"
+                visual={<ArtworkVisual size="large" />}
+              />
+            </OptionGroup>
+          </PanelCard>
+
+          <SettingsPreview />
+        </div>
+      </SettingsSection>
+
+      {/* ========================== Music Quality ========================== */}
+      <SettingsSection
+        id="quality"
+        title="Music Quality"
+        description="What the app asks each source for when a track starts."
+      >
+        <PanelCard
+          icon={Waveform}
+          title="Stream quality"
+          subtitle="Choose your preferred streaming quality."
+          footer="This value is sent as `quality` with every /api/stream request and handed to the resolver, which asks the source for its highest — or its leanest — available format. Sources do not expose a bitrate ladder, so there is no 320 kbps or FLAC tier to promise."
+        >
+          <h3 id={qualityId} className="text-sm font-semibold text-text">
+            Quality tier
+          </h3>
+          <p className="mt-0.5 text-xs text-muted">
+            Applies to the next track you play, not the one already buffering.
+          </p>
+          <OptionGroup
+            labelledBy={qualityId}
+            className="mt-3 grid-cols-1 min-[420px]:grid-cols-2"
+          >
+            <OptionCard
+              selected={settings.quality === "best"}
+              onSelect={() => setSettings({ quality: "best" })}
+              title="Auto (recommended)"
+              note="Highest format the source has"
+              badge="Best sound"
+            />
+            <OptionCard
+              selected={settings.quality === "low"}
+              onSelect={() => setSettings({ quality: "low" })}
+              title="Data saver"
+              note="The leanest stream available"
+              badge="Less data"
+            />
+          </OptionGroup>
+        </PanelCard>
+      </SettingsSection>
+
+      {/* ============================ Autoplay ============================ */}
+      <SettingsSection
+        id="autoplay"
+        title="Autoplay"
+        description="Whether the music stops when the track does."
+      >
+        <PanelCard
+          icon={Queue}
+          title="Autoplay settings"
+          subtitle="Keep the music going."
+          footer="When a track ends with autoplay on, the player asks /api/related for the next one and queues it. Turn it off and playback stops after the last item in your queue."
+          padded={false}
+        >
           <SettingsRow
-            icon={Queue}
+            canHover={canHover}
+            icon={Repeat}
             tone="accent"
-            label="Radio / Auto-play"
-            description="Automatically play the next track when the current one ends."
+            label="Play similar tracks"
+            description="Queue something related when the current track ends."
             htmlFor={radioId}
             control={
               <BooleanToggle
@@ -462,66 +497,184 @@ export default function SettingsPage() {
               />
             }
           />
-        </SettingsCard>
+        </PanelCard>
       </SettingsSection>
 
-      {/* ---------- Danger zone ---------- */}
+      {/* ============================ Library ============================ */}
       <SettingsSection
-        title="Danger zone"
-        description="These actions permanently delete data from your library. They cannot be undone."
-        danger
+        id="library"
+        title="Library"
+        description="Your library and your preferences both live on this device. Nothing here touches a server."
       >
-        <div
-          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-          aria-busy={clearing}
-          aria-label="Clear library data"
-          role="group"
+        <PanelCard
+          icon={Library}
+          title="Library management"
+          subtitle="Start over, or clear one kind of data."
+          footer="Clearing runs on this device only — there is no account to sync with, so nothing is restored when you reload."
+          padded={false}
         >
-          <DangerButton
-            label="Clear favorites"
-            hint="Deletes every song you have hearted."
-            successText="Favorites cleared"
-            confirmText="Clear all favorites? This cannot be undone."
-            onRun={clearFavorites}
-            dialog={dialog}
-            busy={clearing}
-            onBusyChange={setClearing}
+          <SettingsRow
+            canHover={canHover}
+            icon={Sparkle}
+            label="Preferences"
+            description="Restore quality, artwork size, theme and autoplay to their defaults."
+            control={
+              <button
+                type="button"
+                onClick={() => {
+                  setSettings(DEFAULT_SETTINGS);
+                  toast.success("Settings restored to defaults");
+                }}
+                className={cn(
+                  "min-h-11 shrink-0 rounded-lg border border-border px-3.5 text-xs font-semibold text-text",
+                  "transition-colors duration-[var(--dur-micro)] hover:bg-surface-2 active:scale-[0.97]",
+                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-2",
+                )}
+              >
+                Restore defaults
+              </button>
+            }
           />
-          <DangerButton
-            label="Clear history"
-            hint="Deletes the record of songs you have played."
-            successText="Play history cleared"
-            confirmText="Clear your entire play history? This cannot be undone."
-            onRun={clearHistory}
-            dialog={dialog}
-            busy={clearing}
-            onBusyChange={setClearing}
-          />
-          <DangerButton
-            label="Clear playlists"
-            hint="Deletes every playlist, but keeps its tracks in your library."
-            successText="Playlists cleared"
-            confirmText="Delete all playlists? This cannot be undone."
-            onRun={clearPlaylists}
-            dialog={dialog}
-            busy={clearing}
-            onBusyChange={setClearing}
-          />
-          <DangerButton
-            label="Clear all library data"
-            hint="Deletes favorites, history and playlists."
-            successText="Library data cleared"
-            confirmText="Delete ALL library data (favorites, history, and playlists)? This cannot be undone."
-            onRun={clearLibrary}
-            dialog={dialog}
-            busy={clearing}
-            onBusyChange={setClearing}
-          />
+        </PanelCard>
+
+        {/* ---------- Danger zone ----------
+            Kept visually separate from the harmless reset above: same red band
+            the reference draws, and each action names exactly what disappears. */}
+        <div className="mt-4 rounded-xl border border-danger/35 bg-danger/[0.04] p-4 sm:p-5">
+          <div className="flex items-start gap-3">
+            <span
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-danger/15 text-danger"
+              aria-hidden
+            >
+              <X className="h-[18px] w-[18px]" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-semibold text-danger">
+                Danger zone
+              </span>
+              <span className="mt-0.5 block text-xs text-muted">
+                These actions permanently delete data from your library. They
+                cannot be undone.
+              </span>
+            </span>
+          </div>
+
+          <div
+            className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2"
+            aria-busy={clearing}
+            aria-label="Clear library data"
+            role="group"
+          >
+            <DangerButton
+              label="Clear favorites"
+              hint="Deletes every song you have hearted."
+              successText="Favorites cleared"
+              confirmText="Clear all favorites? This cannot be undone."
+              onRun={clearFavorites}
+              dialog={dialog}
+              busy={clearing}
+              onBusyChange={setClearing}
+            />
+            <DangerButton
+              label="Clear history"
+              hint="Deletes the record of songs you have played."
+              successText="Play history cleared"
+              confirmText="Clear your entire play history? This cannot be undone."
+              onRun={clearHistory}
+              dialog={dialog}
+              busy={clearing}
+              onBusyChange={setClearing}
+            />
+            <DangerButton
+              label="Clear playlists"
+              hint="Deletes every playlist, but keeps its tracks in your library."
+              successText="Playlists cleared"
+              confirmText="Delete all playlists? This cannot be undone."
+              onRun={clearPlaylists}
+              dialog={dialog}
+              busy={clearing}
+              onBusyChange={setClearing}
+            />
+            <DangerButton
+              label="Clear all library data"
+              hint="Deletes favorites, history and playlists."
+              successText="Library data cleared"
+              confirmText="Delete ALL library data (favorites, history, and playlists)? This cannot be undone."
+              onRun={clearLibrary}
+              dialog={dialog}
+              busy={clearing}
+              onBusyChange={setClearing}
+            />
+          </div>
+
+          <p className="mt-4 flex items-center gap-2 text-xs text-muted">
+            <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            Each action asks for confirmation first, then reports what happened.
+          </p>
         </div>
-        <p className="mt-3 flex items-center gap-2 text-xs text-muted">
-          <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          Clearing runs on this device only; nothing is restored when you reload.
-        </p>
+      </SettingsSection>
+
+      {/* ============================= About ============================= */}
+      <SettingsSection
+        id="about"
+        title="About"
+        description="What this app is, and what it does with your data."
+      >
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
+          <PanelCard
+            icon={Settings}
+            title={`About ${APP_NAME}`}
+            subtitle="A keyless, personal music streaming app. For personal testing/education only."
+          >
+            <dl className="space-y-4">
+              <Fact term="Version">{APP_VERSION}</Fact>
+              <Fact term="Your data">
+                Favourites, playlists, history and preferences are stored on
+                this device — IndexedDB for the library, localStorage for
+                settings. There is no account to sign in to and nothing to sync.
+              </Fact>
+              <Fact term="Where streams come from">
+                Each track is resolved by this app&apos;s own API through four
+                backends — YouTube, Saavn, yt-dlp and an iTunes preview — using
+                whichever answers first.
+              </Fact>
+              <Fact term="Keyboard">
+                <span className="text-muted">
+                  <kbd className="font-mono text-text">Space</kbd> /{" "}
+                  <kbd className="font-mono text-text">K</kbd> play·pause,{" "}
+                  <kbd className="font-mono text-text">←</kbd>{" "}
+                  <kbd className="font-mono text-text">→</kbd> seek 10s,{" "}
+                  <kbd className="font-mono text-text">↑</kbd>{" "}
+                  <kbd className="font-mono text-text">↓</kbd> volume,{" "}
+                  <kbd className="font-mono text-text">M</kbd> mute,{" "}
+                  <kbd className="font-mono text-text">S</kbd> shuffle,{" "}
+                  <kbd className="font-mono text-text">R</kbd> repeat,{" "}
+                  <kbd className="font-mono text-text">⌘/Ctrl K</kbd> search.
+                </span>
+              </Fact>
+            </dl>
+          </PanelCard>
+
+          {/* The reference's sidebar promo card ("Go Premium") has no counterpart
+              in this app — there is no tier, no checkout and no account — so this
+              slot carries the one thing that IS true and useful instead. */}
+          <div className="sonic-glass-card flex flex-col items-start gap-3 rounded-xl p-5">
+            <span
+              className="grid h-10 w-10 place-items-center rounded-xl bg-accent/15 text-accent"
+              aria-hidden
+            >
+              <Sparkle className="h-5 w-5" />
+            </span>
+            <p className="text-sm font-semibold text-text">
+              Everything here is free, and local.
+            </p>
+            <p className="text-xs text-muted">
+              No subscription, no sign-up, no ads. Clearing your browser site
+              data is the only way to erase this library — which is why the
+              Danger Zone above asks twice.
+            </p>
+          </div>
+        </div>
       </SettingsSection>
 
       {/* Accessible confirm host (defect 8). */}

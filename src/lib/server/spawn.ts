@@ -106,7 +106,11 @@ export async function runYtDlp(opts: RunYtDlpOptions = {}): Promise<SpawnResult>
     // execFile: no shell. `args` is the argv array — each element stays one
     // token no matter how hostile its content is. No `--` needs quoting.
     const child = execFile(
-      resolveYtDlpBinary(),
+      // The binary is chosen at RUNTIME (YTDLP_PATH env → repo `bin/` → PATH),
+      // so the bundler cannot know it. Without this hint Turbopack treats the
+      // dynamic path as a filesystem dependency and traces the ENTIRE project
+      // into the server output — a build warning, not a behaviour change.
+      /* turbopackIgnore: true */ resolveYtDlpBinary(),
       args,
       {
         maxBuffer,

@@ -180,7 +180,9 @@ export default function Shell({ children }: { children: React.ReactNode }) {
                 <span className="relative text-text" aria-hidden>
                   <n.Icon className="h-5 w-5" />
                 </span>
-                <span className={active ? "relative text-text" : "relative"}>{n.label}</span>
+                <span className={active ? "relative text-text" : "relative"}>
+                  {n.label}
+                </span>
               </Link>
             );
           })}

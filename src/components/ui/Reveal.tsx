@@ -56,6 +56,7 @@ export default function Reveal({
 }: RevealProps) {
   const reducedMotion = usePrefersReducedMotion();
   const ref = useRef<HTMLElement | null>(null);
+  const isRouteItem = className?.split(/\s+/).includes("z-in") ?? false;
   // `shown` once the observer fires. Initialised from the capability check
   // DURING RENDER rather than corrected inside the effect: an engine without
   // IntersectionObserver can never reveal the element, so it must start
@@ -68,7 +69,7 @@ export default function Reveal({
   );
 
   useEffect(() => {
-    if (reducedMotion) return;
+    if (reducedMotion || isRouteItem) return;
     const node = ref.current;
     if (!node) return;
     // No observer available: the initialiser above already chose "shown".
@@ -88,7 +89,7 @@ export default function Reveal({
 
     observer.observe(node);
     return () => observer.disconnect();
-  }, [reducedMotion, canObserve]);
+  }, [reducedMotion, canObserve, isRouteItem]);
 
   // Reduced motion: skip the wrapper's animation classes entirely. The element
   // still renders (same tag, same className), it just never translates.
@@ -98,19 +99,15 @@ export default function Reveal({
 
   return (
     <Tag
-      // A callback ref rather than a RefObject: the element type varies with
-      // `as`, and a callback widens cleanly to every tag's ref signature where
-      // a typed RefObject would need a cast per variant.
+      // The shared route landing entrance is CSS-driven. Its opacity and
+      // transform rules must take precedence over scroll-reveal's inline pose,
+      // so keep route classes in the DOM but skip the observer-state styling.
       ref={(node: HTMLElement | null) => {
         ref.current = node;
       }}
-      data-reveal={state}
-      className={cn(className, state === "shown" && "will-change-[opacity,transform]")}
-      style={
-        state === "shown" && delay > 0
-          ? { transitionDelay: `${delay}ms` }
-          : undefined
-      }
+      data-reveal={isRouteItem ? undefined : state}
+      className={cn(className, !isRouteItem && state === "shown" && "will-change-[opacity,transform]")}
+      style={!isRouteItem && state === "shown" && delay > 0 ? { transitionDelay: `${delay}ms` } : undefined}
     >
       {children}
     </Tag>

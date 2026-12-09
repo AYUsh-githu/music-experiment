@@ -125,11 +125,10 @@ export default function Topbar({ scrollRef, enterAt = 8, exitAt = 2 }: TopbarPro
     .sort((a, b) => b.length - a.length)[0];
   const title = key ? DOC_TITLES[key] : "Sonic";
 
-  // Names that get a matching large title inside the page body. Those pages own
-  // the <h1>, so the bar announces its title only once it is glassy (i.e. the
-  // page's own title has scrolled under it). Any other route has no in-page
-  // title, so the bar is the only place it appears.
-  const collidesWithPageTitle = key === "/" || key === "/search";
+  // Every primary route renders its own page heading. Keep the topbar label
+  // visually hidden until the glass state takes over after scrolling, avoiding
+  // duplicate route titles at the top of Library and Settings as well.
+  const collidesWithPageTitle = key !== undefined;
   const showTitleText = !collidesWithPageTitle || glassy;
 
   return (

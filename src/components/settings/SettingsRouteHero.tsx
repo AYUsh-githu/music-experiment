@@ -89,7 +89,7 @@ export default function SettingsRouteHero() {
   const [settings] = useAppSettings();
 
   return (
-    <header className="relative">
+    <header className="z-in relative">
       <div
         aria-hidden
         className="pointer-events-none absolute -inset-x-2 -top-2 -z-10 h-40 rounded-3xl bg-gradient-to-br from-accent/15 via-accent-2/10 to-transparent"

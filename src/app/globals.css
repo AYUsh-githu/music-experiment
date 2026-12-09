@@ -1,5 +1,56 @@
 @import "tailwindcss";
 
+/* Route landing transition tuning. Override depth, duration, cascade spacing,
+   and perspective here. The entrance is transform/opacity only for smoothness. */
+:root {
+  --z-depth: -320px;
+  --z-duration: 620ms;
+  --z-stagger: 36ms;
+  --z-perspective: 1200px;
+}
+
+.page-3d {
+  /* Clip any depth-projected edges without creating a transformed containing
+     block for route-local fixed dialogs. */
+  overflow-x: clip;
+}
+
+.z-in {
+  /* Fail open: without JS, route-transition setup never runs and content stays visible. */
+  opacity: 1;
+}
+
+.page-3d[data-z-ready="true"] .z-in {
+  transform-origin: 50% 100%;
+  will-change: transform, opacity;
+  animation: sonic-z-arrive var(--z-duration) cubic-bezier(0.22, 1, 0.36, 1)
+    both;
+  animation-delay: calc(var(--i, 0) * var(--z-stagger));
+}
+
+@keyframes sonic-z-arrive {
+  0% {
+    opacity: 0;
+    transform: perspective(var(--z-perspective))
+      translate3d(0, 22px, var(--z-depth)) rotateX(4deg) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(var(--z-perspective)) translate3d(0, 0, 0) rotateX(0)
+      scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-3d[data-z-ready="true"] .z-in,
+  .z-in {
+    animation: none !important;
+    opacity: 1;
+    transform: none;
+    will-change: auto;
+  }
+}
+
 /*
  * Dark theme tokens for Sonic (plan §5.1). Defined once as CSS variables and
  * mapped into Tailwind's theme so every utility stays consistent.
@@ -121,10 +172,14 @@
      on a near-black page. Reusing the dark theme's 0.55-alpha shadow here would
      read as a dirty smudge — light surfaces sell depth with a tight, low-alpha
      shadow plus the 1px border they already have. */
-  --shadow-elev-1: 0 1px 2px rgb(28 30 29 / 0.06), 0 1px 1px rgb(28 30 29 / 0.04);
-  --shadow-elev-2: 0 4px 12px -2px rgb(28 30 29 / 0.09), 0 2px 6px -2px rgb(28 30 29 / 0.06);
-  --shadow-elev-3: 0 12px 32px -8px rgb(28 30 29 / 0.14), 0 4px 12px -4px rgb(28 30 29 / 0.09);
-  --shadow-elev-4: 0 24px 64px -16px rgb(28 30 29 / 0.2), 0 8px 24px -8px rgb(28 30 29 / 0.12);
+  --shadow-elev-1:
+    0 1px 2px rgb(28 30 29 / 0.06), 0 1px 1px rgb(28 30 29 / 0.04);
+  --shadow-elev-2:
+    0 4px 12px -2px rgb(28 30 29 / 0.09), 0 2px 6px -2px rgb(28 30 29 / 0.06);
+  --shadow-elev-3:
+    0 12px 32px -8px rgb(28 30 29 / 0.14), 0 4px 12px -4px rgb(28 30 29 / 0.09);
+  --shadow-elev-4:
+    0 24px 64px -16px rgb(28 30 29 / 0.2), 0 8px 24px -8px rgb(28 30 29 / 0.12);
 
   /* Glass: the legibility floor is a PERCENTAGE of --surface toward opaque.
      The floor itself (92%) is a contrast decision and is shared; what changes
@@ -162,7 +217,6 @@
 /* Artwork overlays: identical in both themes — see the note in the light block. */
 :root,
 :root[data-theme="dark"] {
-
   /* ----------------------------------------------------------------------
    * ARTWORK OVERLAY TOKENS — theme-INDEPENDENT on purpose.
    *
@@ -197,51 +251,57 @@
 /* on-accent/accent 10.3:1 — comfortably AAA for body text.               */
 /* ---------------------------------------------------------------------- */
 :root[data-theme="dark"] {
-  --bg: #0c1014;
-  --surface: #141a20;
-  --surface-2: #1c242c;
-  --border: #2b3742;
+  /* Deep blue-black ladder inspired by the supplied Sonic reference. A cool
+     cyan edge keeps panels distinct without flattening the dark canvas. */
+  --bg: #06111a;
+  --surface: #0b1923;
+  --surface-2: #112430;
+  --border: #1d3c4b;
 
-  --accent: #2dd4bf;
-  --accent-2: #5eead4;
-  /* Mint is a LIGHT accent. White text on it fails AA badly (1.6:1) — this is
-     the single most important reason `--on-accent` had to exist. */
-  --on-accent: #04120f;
+  --accent: #12dce6;
+  --accent-2: #48f4ee;
+  /* Dark ink on the bright cyan CTA keeps the reference's neon buttons crisp
+     and maintains strong text contrast. */
+  --on-accent: #001316;
 
-  --text: #eef2f1;
-  --muted: #94a3a5;
+  --text: #edf8fb;
+  --muted: #91a8b5;
 
-  --danger: #f87171;
+  --danger: #ff6b78;
   --on-danger: #1a0505;
 
   /* Toward white: lifting a decorative highlight off a dark page means adding
      light, which is the opposite direction from the light theme. */
   --page-tint: #ffffff;
 
-  --scrim: rgb(0 0 0 / 0.6);
+  --scrim: rgb(0 7 13 / 0.72);
 
-  --radius: 0.75rem;
+  --radius: 0.875rem;
 
-  --shadow-elev-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 1px rgb(0 0 0 / 0.2);
-  --shadow-elev-2: 0 4px 12px -2px rgb(0 0 0 / 0.4), 0 2px 6px -2px rgb(0 0 0 / 0.3);
-  --shadow-elev-3: 0 12px 32px -8px rgb(0 0 0 / 0.55), 0 4px 12px -4px rgb(0 0 0 / 0.4);
-  --shadow-elev-4: 0 24px 64px -16px rgb(0 0 0 / 0.65), 0 8px 24px -8px rgb(0 0 0 / 0.45);
+  --shadow-elev-1:
+    0 1px 2px rgb(0 0 0 / 0.38), 0 0 0 1px rgb(18 220 230 / 0.025);
+  --shadow-elev-2:
+    0 4px 14px -2px rgb(0 0 0 / 0.46), 0 0 18px -10px rgb(18 220 230 / 0.2);
+  --shadow-elev-3:
+    0 14px 38px -10px rgb(0 0 0 / 0.58), 0 0 28px -14px rgb(18 220 230 / 0.24);
+  --shadow-elev-4:
+    0 26px 70px -18px rgb(0 0 0 / 0.7), 0 0 36px -20px rgb(18 220 230 / 0.24);
 
-  --glass-border: color-mix(in srgb, var(--text) 10%, transparent);
-  --glass-sheen: color-mix(in srgb, var(--text) 9%, transparent);
-  --glass-buried: rgb(0 0 0 / 0.35);
+  --glass-border: color-mix(in srgb, var(--accent) 20%, var(--text) 3%);
+  --glass-sheen: color-mix(in srgb, var(--accent-2) 15%, transparent);
+  --glass-buried: rgb(0 7 13 / 0.52);
 
-  --grain-opacity: 0.035;
+  --grain-opacity: 0.025;
 
-  --wash-strength: 1;
+  --wash-strength: 1.08;
 
-  --art-shadow-alpha: 0.4;
+  --art-shadow-alpha: 0.42;
 
   --glare-blend: screen;
   --echo-blend: screen;
 
-  --hero-seg-track: rgb(255 255 255 / 0.16);
-  --hero-seg-fill: rgb(255 255 255 / 0.92);
+  --hero-seg-track: rgb(255 255 255 / 0.18);
+  --hero-seg-fill: rgb(72 244 238 / 0.96);
 }
 
 @theme inline {
@@ -265,13 +325,41 @@
    * the user's zoom (rem floor/ceiling). Use these via the mapped
    * utility classes below (text-hero, text-display, …).
    * ---------------------------------------------------------------- */
-  --text-micro: clamp(0.6875rem, 0.66rem + 0.12vw, 0.75rem); /* 11→12: badges, timecodes */
-  --text-caption: clamp(0.75rem, 0.72rem + 0.15vw, 0.8125rem); /* 12→13: meta, captions */
-  --text-body: clamp(0.875rem, 0.85rem + 0.2vw, 0.9375rem); /* 14→15: paragraphs */
-  --text-lead: clamp(1rem, 0.95rem + 0.3vw, 1.125rem); /* 16→18: section intros */
-  --text-title: clamp(1.25rem, 1.1rem + 0.7vw, 1.625rem); /* 20→26: section headings */
-  --text-display: clamp(1.75rem, 1.35rem + 1.8vw, 2.75rem); /* 28→44: page heroes */
-  --text-hero: clamp(2.25rem, 1.4rem + 3.8vw, 4rem); /* 36→64: Home headline only */
+  --text-micro: clamp(
+    0.6875rem,
+    0.66rem + 0.12vw,
+    0.75rem
+  ); /* 11→12: badges, timecodes */
+  --text-caption: clamp(
+    0.75rem,
+    0.72rem + 0.15vw,
+    0.8125rem
+  ); /* 12→13: meta, captions */
+  --text-body: clamp(
+    0.875rem,
+    0.85rem + 0.2vw,
+    0.9375rem
+  ); /* 14→15: paragraphs */
+  --text-lead: clamp(
+    1rem,
+    0.95rem + 0.3vw,
+    1.125rem
+  ); /* 16→18: section intros */
+  --text-title: clamp(
+    1.25rem,
+    1.1rem + 0.7vw,
+    1.625rem
+  ); /* 20→26: section headings */
+  --text-display: clamp(
+    1.75rem,
+    1.35rem + 1.8vw,
+    2.75rem
+  ); /* 28→44: page heroes */
+  --text-hero: clamp(
+    2.25rem,
+    1.4rem + 3.8vw,
+    4rem
+  ); /* 36→64: Home headline only */
 
   /* 4px-based spacing steps for section rhythm; keeps gutters proportional
      on phones without changing any existing padding/gap utility usage. */
@@ -310,6 +398,33 @@ body {
   color: var(--text);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+/* The reference's deep-ocean canvas uses light as atmosphere, not a flat fill.
+   Keep this under every route while preserving the existing theme selector. */
+:root[data-theme="dark"] body {
+  background-image:
+    radial-gradient(
+      75rem 42rem at 72% -12%,
+      rgb(0 150 190 / 0.12),
+      transparent 68%
+    ),
+    radial-gradient(
+      55rem 34rem at -18% 46%,
+      rgb(0 104 130 / 0.1),
+      transparent 72%
+    ),
+    linear-gradient(180deg, #07141e 0%, var(--bg) 42%, #050d15 100%);
+  background-attachment: fixed;
+}
+
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  border: 2px solid var(--bg);
+  background: linear-gradient(180deg, #246174, #173746);
+}
+
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, var(--accent), #218b9a);
 }
 
 /* Thin, unobtrusive scrollbars for the dark theme. */
@@ -452,7 +567,8 @@ body {
 /* Ambient now-playing backdrop breathing gradient                   */
 /* ---------------------------------------------------------------- */
 @keyframes sonic-ambient-shift {
-  0%, 100% {
+  0%,
+  100% {
     transform: translate3d(0, 0, 0);
   }
   50% {
@@ -467,7 +583,8 @@ body {
 /* Equalizer bars (WS0) — active-track indicator                     */
 /* ---------------------------------------------------------------- */
 @keyframes eq-bounce {
-  0%, 100% {
+  0%,
+  100% {
     transform: scaleY(0.25);
   }
   50% {
@@ -695,11 +812,7 @@ html[data-scroll-locked="true"] #main {
 /* Gradient text: accent -> accent-2, clipped to glyph alpha.
    NOTE(reduced motion, no-JS safe): purely paint-based, no animation. */
 .text-gradient-accent {
-  background-image: linear-gradient(
-    100deg,
-    var(--accent),
-    var(--accent-2)
-  );
+  background-image: linear-gradient(100deg, var(--accent), var(--accent-2));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -822,7 +935,8 @@ html[data-scroll-locked="true"] #main {
 /* -------------------------------------------------------------------------- */
 .sonic-art-shadow {
   box-shadow:
-    0 8px 24px -4px color-mix(in srgb, var(--aw, var(--accent)) 40%, transparent),
+    0 8px 24px -4px
+      color-mix(in srgb, var(--aw, var(--accent)) 40%, transparent),
     0 2px 8px rgb(0 0 0 / 0.5);
 }
 
@@ -877,10 +991,12 @@ html[data-scroll-locked="true"] #main {
    ========================================================================== */
 @supports (view-transition-name: root) {
   ::view-transition-old(root) {
-    animation: sonic-vt-fade-out var(--dur-standard, 200ms) var(--ease-standard) both;
+    animation: sonic-vt-fade-out var(--dur-standard, 200ms) var(--ease-standard)
+      both;
   }
   ::view-transition-new(root) {
-    animation: sonic-vt-fade-in var(--dur-standard, 200ms) var(--ease-standard) both;
+    animation: sonic-vt-fade-in var(--dur-standard, 200ms) var(--ease-standard)
+      both;
   }
   /* Content moves — the page chrome (player surfaces are fixed-position but
      snapshotted too) re-anchors instantly instead of sliding with the page. */
@@ -1092,8 +1208,6 @@ html[data-scroll-locked="true"] #main {
   }
 }
 
-
-
 /* ==========================================================================
    PHASE 6 — GLASS, AURORA & LIVING SURFACES
    The app's base --bg is a flat #0b0b10, which made every page read as a solid
@@ -1189,7 +1303,9 @@ html[data-scroll-locked="true"] #main {
 /* motion the property is pinned at 0 by the component, so the title simply    */
 /* never moves.                                                               */
 .sonic-hero-title {
-  font-size: calc(var(--text-display) * (1 - 0.34 * var(--sonic-scroll-collapse, 0)));
+  font-size: calc(
+    var(--text-display) * (1 - 0.34 * var(--sonic-scroll-collapse, 0))
+  );
   /* Slight tracking tightening as it shrinks keeps the optical density even. */
   letter-spacing: calc(-0.02em - 0.015em * var(--sonic-scroll-collapse, 0));
   transition: none;
@@ -1244,7 +1360,9 @@ html[data-scroll-locked="true"] #main {
 
 /* The frosted layer itself, in a @supports so unsupported engines simply keep
    the translucent fill above (still legible, just not frosted). */
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+@supports (
+  (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
+) {
   .sonic-glass {
     -webkit-backdrop-filter: blur(20px) saturate(1.6);
     backdrop-filter: blur(20px) saturate(1.6);
@@ -1274,7 +1392,9 @@ html[data-scroll-locked="true"] #main {
    treatment silently did nothing. `@supports (backdrop-filter: ...)` MATCHED,
    which is why nothing looked broken. Prefixed-first emits both. Verified by
    diffing the compiled CSS, not by eyeballing the source. */
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+@supports (
+  (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
+) {
   .sonic-glass-card {
     -webkit-backdrop-filter: blur(12px) saturate(1.25);
     backdrop-filter: blur(12px) saturate(1.25);
@@ -1338,7 +1458,9 @@ html[data-scroll-locked="true"] #main {
 
 /* Without backdrop-filter support the aurora would show THROUGH the floating
    panels and hurt contrast, so those surfaces fall back to a solid fill. */
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+@supports not (
+  (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
+) {
   .sonic-glass,
   .sonic-glass-strong {
     background-color: var(--surface);
@@ -1479,7 +1601,8 @@ html[data-scroll-locked="true"] #main {
 /* gradient whose transform is a translate — no filter animation.    */
 /* ---------------------------------------------------------------- */
 .sonic-tilt {
-  transform: perspective(900px) rotateX(var(--tilt-rx, 0deg)) rotateY(var(--tilt-ry, 0deg));
+  transform: perspective(900px) rotateX(var(--tilt-rx, 0deg))
+    rotateY(var(--tilt-ry, 0deg));
   transform-style: preserve-3d;
   will-change: transform;
   transition: transform var(--dur-expressive) var(--ease-standard);
@@ -1577,24 +1700,39 @@ html[data-scroll-locked="true"] #main {
 /* ---------------------------------------------------------------- */
 .sonic-hero {
   background:
-    radial-gradient(120% 140% at 12% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%),
-    radial-gradient(100% 120% at 100% 100%, color-mix(in srgb, var(--accent-2) 16%, transparent), transparent 62%),
+    radial-gradient(
+      120% 140% at 12% 0%,
+      color-mix(in srgb, var(--accent) 22%, transparent),
+      transparent 60%
+    ),
+    radial-gradient(
+      100% 120% at 100% 100%,
+      color-mix(in srgb, var(--accent-2) 16%, transparent),
+      transparent 62%
+    ),
     linear-gradient(180deg, var(--surface) 0%, var(--bg) 100%);
   min-height: 260px;
-  /* A5: cap the banner at ~46vh so the first shelf is always at least half
-     visible above the fold. The artwork cap alone was not enough — at 1024
-     tall the copy column plus padding could still run past half the screen.
-     `max-height` (not `height`) so a short viewport never clips the content;
-     the art is the tallest child and already capped by clamp() in HomeHero. */
-  max-height: 46vh;
+  /* Let content set the hero height. Capping this panel in viewport units
+     clipped the first-run copy and artwork on narrow screens; the artwork in
+     HomeHero is already bounded with clamp(), so the hero remains balanced
+     without hiding its content. */
+  max-height: none;
 }
 /* The tint layers read `--hero-tint`, written once per slide by HomeHero.
    Every layer here is a STATIC gradient: no filter, no blur, nothing animated —
    the colour simply changes when the custom property changes. */
 .sonic-hero-aurora {
   background:
-    radial-gradient(620px circle at 18% 18%, color-mix(in srgb, var(--hero-tint, var(--accent)) 46%, transparent), transparent 70%),
-    radial-gradient(540px circle at 86% 82%, color-mix(in srgb, var(--hero-tint, var(--accent-2)) 36%, transparent), transparent 70%);
+    radial-gradient(
+      620px circle at 18% 18%,
+      color-mix(in srgb, var(--hero-tint, var(--accent)) 46%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      540px circle at 86% 82%,
+      color-mix(in srgb, var(--hero-tint, var(--accent-2)) 36%, transparent),
+      transparent 70%
+    );
   opacity: 0.5;
   transition: background var(--dur-page) var(--ease-standard);
 }
@@ -1716,7 +1854,13 @@ html[data-scroll-locked="true"] #main {
     black 82%,
     transparent 100%
   );
-  mask-image: linear-gradient(to right, transparent 0, black 18%, black 82%, transparent 100%);
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 18%,
+    black 82%,
+    transparent 100%
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1729,7 +1873,8 @@ html[data-scroll-locked="true"] #main {
   .sonic-glare {
     background-image:
       radial-gradient(
-        120% 90% at calc(30% + var(--glare-x, 0%)) calc(18% + var(--glare-y, 0%)),
+        120% 90% at calc(30% + var(--glare-x, 0%))
+          calc(18% + var(--glare-y, 0%)),
         rgb(255 255 255 / 0.16) 0%,
         rgb(255 255 255 / 0.05) 26%,
         transparent 58%
@@ -1900,11 +2045,185 @@ html[data-scroll-locked="true"] #main {
   mix-blend-mode: var(--echo-blend, screen);
 }
 
+/* Optional audio-reactive spectrum: audioVisuals.ts writes normalized bin
+   values to CSS variables. A short height transition softens FFT jitter. */
+.sonic-audio-spectrum-bar {
+  transform: scaleY(var(--sonic-level, 0.08));
+  transform-origin: bottom;
+  transition: transform 80ms ease-out;
+}
+
+/* Search mood tiles: tactile lift + a passing gloss, without changing their
+   layout or relying on hover for the action itself. */
+.sonic-mood-action {
+  transition:
+    transform var(--dur-standard) var(--ease-out),
+    border-color var(--dur-standard) var(--ease-out),
+    background-color var(--dur-standard) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .sonic-mood-action:hover {
+    transform: translateY(-2px);
+  }
+}
+
+.sonic-mood-action::after {
+  content: "";
+  position: absolute;
+  inset: -30% auto -30% -45%;
+  width: 34%;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(-160%) skewX(-18deg);
+  transition:
+    transform 650ms var(--ease-out),
+    opacity 150ms ease-out;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--accent) 18%, transparent),
+    transparent
+  );
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .sonic-mood-action:hover::after,
+  .sonic-mood-action:focus-visible::after {
+    opacity: 1;
+    transform: translateX(560%) skewX(-18deg);
+    transition:
+      transform 650ms var(--ease-out),
+      opacity 150ms ease-out;
+  }
+}
+
+.sonic-mood-action:active {
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sonic-audio-spectrum-bar,
+  .sonic-mood-action {
+    transition: none !important;
+  }
+  .sonic-mood-action:active {
+    transform: none;
+  }
+}
+
+/* Reference palette application — shared navigation, glass and player surfaces.
+   These are static layers/tints; behavior stays owned by existing components. */
+:root[data-theme="dark"] aside.hidden {
+  background-image: linear-gradient(
+    180deg,
+    rgb(4 19 28 / 0.98),
+    rgb(7 20 29 / 0.97)
+  );
+}
+
+:root[data-theme="dark"] aside nav a[aria-current="page"] {
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background-image: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--accent) 18%, transparent),
+    color-mix(in srgb, var(--accent) 5%, transparent)
+  );
+  box-shadow:
+    inset 0 0 18px color-mix(in srgb, var(--accent) 12%, transparent),
+    0 0 20px -12px var(--accent);
+}
+
+:root[data-theme="dark"] aside > div:first-of-type svg {
+  filter: drop-shadow(
+    0 0 8px color-mix(in srgb, var(--accent) 72%, transparent)
+  );
+}
+
+:root[data-theme="dark"] .sonic-glass {
+  background-color: color-mix(in srgb, #091a25 94%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 17%, var(--text) 3%);
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, var(--accent-2) 13%, transparent),
+    inset 0 -1px 0 0 rgb(0 7 13 / 0.58),
+    0 10px 34px -22px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+:root[data-theme="dark"] .sonic-glass-strong {
+  background-color: color-mix(in srgb, #081722 98%, transparent);
+}
+
+:root[data-theme="dark"] .sonic-glass-edge {
+  border-top-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, var(--accent-2) 12%, transparent),
+    0 -10px 28px -24px var(--accent);
+}
+
+:root[data-theme="dark"] .sonic-glass-card {
+  background-color: color-mix(in srgb, #102330 88%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 13%, var(--border));
+}
+
+:root[data-theme="dark"] .sonic-home-feature {
+  background-color: #071722;
+  background-image:
+    radial-gradient(
+      58rem 28rem at 12% 0%,
+      rgb(0 191 202 / 0.23),
+      transparent 66%
+    ),
+    radial-gradient(
+      35rem 22rem at 92% 88%,
+      rgb(0 108 150 / 0.22),
+      transparent 68%
+    ),
+    linear-gradient(112deg, #07141e 0%, #0a202b 54%, #06131c 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(103 238 239 / 0.12),
+    0 22px 60px -44px rgb(0 211 227 / 0.58);
+}
+
+:root[data-theme="dark"] [data-sonic-mini] {
+  box-shadow: 0 -14px 45px -34px
+    color-mix(in srgb, var(--accent) 68%, transparent);
+}
+
+:root[data-theme="dark"]
+  #sonic-player-root
+  [role="dialog"][aria-label="Now playing"] {
+  background-image:
+    radial-gradient(
+      72rem 40rem at 80% -10%,
+      rgb(0 160 188 / 0.13),
+      transparent 66%
+    ),
+    linear-gradient(180deg, #071722, #06111a 65%, #050e16);
+}
+
+:root[data-theme="dark"] button.bg-accent,
+:root[data-theme="dark"] a.bg-accent {
+  box-shadow: 0 0 24px -13px color-mix(in srgb, var(--accent) 88%, transparent);
+}
+
+:root[data-theme="dark"] .sonic-pill-sheen {
+  background-image: linear-gradient(
+    100deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 33%, transparent) 45%,
+    transparent 90%
+  );
+}
+
 /* Vinyl mode (VinylDisc). Rotation is driven by animation-play-state from the
    player's `playing` flag, so pausing freezes the angle instead of resetting it.
    The global prefers-reduced-motion rule disables this animation for users who
    asked for stillness. */
 @keyframes vinyl-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }

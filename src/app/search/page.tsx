@@ -1,7 +1,17 @@
 "use client";
 
 /**
- * Search page — core UI (WS6 polished; upgraded §4.2 hero-style field).
+ * Search page — browse + results (reference layout; request pipeline unchanged).
+ *
+ * Structure, top to bottom: route title and one-line promise; the field (with
+ * its ⌘K hint and an inline "searching" cue); the category chips; before you
+ * search, three discovery panels (Suggested / Recently Searched / Popular) over
+ * the result sections fed by /api/trending; then the sections themselves — a tab
+ * row over Songs / Artists / Albums / Playlists cards, each expanding to a full
+ * list. The backend answers with a flat `Track[]`, so the extra sections are
+ * DERIVED from those same rows (`searchGroups`) and from the user's own
+ * IndexedDB playlists — never invented. The tab caption always names which
+ * dataset is on screen, so trending rows can never read as search results.
  *
  * Debounces the query (350ms, plan §5.2), aborts any in-flight request when a
  * newer query or an empty query arrives (so stale results can never overwrite
@@ -27,31 +37,51 @@
  *    recent first; click re-runs the search; "Clear" removes all). NOT the
  *    IndexedDB db.ts — that store is frozen by contract (§4.2 note).
  *
- * Presentation fixes on top of §4.2:
- *  - The All/Songs chips were a NO-OP: clicking them did nothing (the rendered
- *    list never referenced `filter`), so the control lied about its state. They
- *    are render-only after all, but "Songs" now has exactly one honest meaning:
- *    "hide rows that are not playable". The API never returns non-song results,
- *    so ANY result list contains songs, which makes "Songs" a genuine no-op on
- *    the data — rather than ship a dead control, the chips only appear when the
- *    current results actually contain a non-song type to filter out.
+ * What changed here is MARKUP and DERIVED DATA, nothing else: the debounce, the
+ * abort/generation guards, the fetch, recent-search persistence and the play
+ * wiring below are the ones that were already working, and `/api/search` is
+ * untouched. Two contracts from the previous version are kept deliberately:
+ *  - The category chips and the result tabs are ONE piece of state (`scope`), so
+ *    the two controls can never disagree about what is on screen. Chips with no
+ *    source behind them (podcasts, audiobooks) are rendered inert with the reason
+ *    in their tooltip rather than opening an empty list.
+ *  - The one filter `/api/search` can honestly answer is `isPreview` (a ~30s
+ *    iTunes preview rather than the full song), so that is the only filter, and
+ *    it only appears when the current results actually contain a preview.
  *
  * Playback is delegated to the playerBridge so this page stays decoupled from
  * the PlayerProvider. requestPlayQueue(tracks, index) seeds the whole result
- * list as a queue (falling back to requestPlay for a lone result).
+ * list as a queue (falling back to requestPlay for a lone result); a playlist row
+ * queues that playlist's own tracks; an artist or album row runs a real SEARCH
+ * for the name, because a group is not a track and has nothing honest to play.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SearchResponse, Track } from "@/lib/types";
-import TrackList from "@/components/track/TrackList";
 import EmptyState, { AlertIcon } from "@/components/ui/EmptyState";
 import { TrackRowSkeleton } from "@/components/ui/Skeleton";
 import { useDeferredLoading } from "@/hooks/useDeferredLoading";
 import { useMounted } from "@/hooks/useMounted";
+import useTrending from "@/hooks/useTrending";
 import { requestPlay, requestPlayQueue } from "@/lib/client/playerBridge";
 import Highlight from "@/components/ui/Highlight";
+import Chip, { ChipRow } from "@/components/ui/Chip";
 import { Search as SearchIcon, X } from "@/components/ui/icons";
 import EqualizerBars from "@/components/ui/EqualizerBars";
-import SearchRouteHero from "@/components/search/SearchRouteHero";
+import SearchDiscovery, {
+  type PopularSearch,
+  type RecentSearch,
+} from "@/components/search/SearchDiscovery";
+import SearchSections, {
+  type SearchGroups,
+  type SearchScope,
+} from "@/components/search/SearchSections";
+import {
+  groupByAlbum,
+  groupByArtist,
+  kindOfQuery,
+  topArtistNames,
+} from "@/lib/client/searchGroups";
+import { getPlaylists, type Playlist } from "@/lib/client/db";
 import { STAGGER } from "@/lib/client/motion";
 import { cn } from "@/components/track/cn";
 
@@ -65,7 +95,7 @@ function readRecentSearches(): string[] {
   try {
     return parseRecent(window.localStorage.getItem(RECENT_KEY));
   } catch {
-    // Blocked storage (private mode, disabled cookies): no chips, never a throw.
+    // Blocked storage (private mode, disabled cookies): no rows, never a throw.
     return [];
   }
 }
@@ -105,9 +135,35 @@ type Status =
   | { phase: "error"; message: string }
   | { phase: "results" };
 
-/** localStorage key for the recent-search chips (§4.2 — localStorage, NOT db.ts). */
+/** localStorage key for the recent searches (§4.2 — localStorage, NOT db.ts). */
 const RECENT_KEY = "sonic.recent-searches";
+/** Companion key: what each remembered query returned (cover + result kind). */
+const RECENT_META_KEY = "sonic.recent-search-meta";
 const RECENT_CAP = 8;
+
+/** What a remembered query learned from the response it produced. */
+interface RecentMeta {
+  art?: string;
+  kind?: string;
+}
+
+/**
+ * Read the artwork/kind map. A SEPARATE key from the term list on purpose: the
+ * existing `sonic.recent-searches` array keeps its exact string shape, so an
+ * older build still reads it and nothing has to be migrated.
+ */
+function readRecentMeta(): Record<string, RecentMeta> {
+  try {
+    const parsed = JSON.parse(
+      window.localStorage.getItem(RECENT_META_KEY) ?? "{}",
+    );
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, RecentMeta>)
+      : {};
+  } catch {
+    return {};
+  }
+}
 
 /** Valid, deduped, capped chip list from stored JSON; any garbage yields []. */
 function parseRecent(raw: string | null): string[] {
@@ -131,75 +187,6 @@ function parseRecent(raw: string | null): string[] {
   }
 }
 
-/**
- * One filter chip. Recomputed against `visibleTracks` at the call site.
- *
- * WHY the pill is an inner element: the chip reads best at 32px, but rule 3
- * requires a 44px hit area — so the BUTTON is h-11 (an invisible, full-size tap
- * target) and the visible pill is the span inside it. The look is unchanged; the
- * tappable box is compliant.
- */
-function FilterChip({
-  label,
-  active,
-  onClick,
-}: {
-  label: string;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={onClick}
-      className="flex h-11 items-center rounded-full focus-visible:outline-none"
-    >
-      <span
-        className={cn(
-          "flex h-8 items-center rounded-full px-4 text-xs font-semibold",
-          "transition-colors duration-[var(--dur-micro)]",
-          {
-            "bg-accent text-on-accent": active,
-            "border border-border bg-surface text-muted hover:border-accent/50 hover:text-text":
-              !active,
-          },
-        )}
-      >
-        {label}
-      </span>
-    </button>
-  );
-}
-
-/**
- * One recent-search chip. The whole pill is a single 44px-tall button; the
- * leading glyph is decorative, so the accessible name is exactly the query.
- */
-function RecentChip({
-  label,
-  onClick,
-}: {
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={label}
-      className={cn(
-        "flex h-11 max-w-full shrink-0 items-center gap-2 rounded-full border border-border bg-surface px-3.5",
-        "text-xs font-medium text-muted transition-colors duration-[var(--dur-micro)] hover:border-accent/50 hover:text-text",
-        "focus-visible:outline-none active:scale-[0.97]",
-      )}
-    >
-      <SearchIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">{label}</span>
-    </button>
-  );
-}
-
 export default function SearchPage() {
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebouncedValue(query, 350);
@@ -207,10 +194,14 @@ export default function SearchPage() {
   const [tracks, setTracks] = useState<Track[]>([]);
   // Recent searches (§4.2): empty during SSR/first render, filled after mount.
   const [recent, setRecent] = useState<string[]>([]);
-  // Result filter. "all" shows every row the API returned; "songs" hides the
-  // 30-second preview rows (see `hasPreviewRows` below — the chips only appear
-  // when the results actually contain a preview to hide).
-  const [filter, setFilter] = useState<"all" | "songs">("all");
+  // Cover + kind captured from each remembered query's own response.
+  const [recentMeta, setRecentMeta] = useState<Record<string, RecentMeta>>({});
+  // Which section the page shows. ONE selector for the category chips and the
+  // result tabs, so the two controls can never disagree about the screen.
+  const [scope, setScope] = useState<SearchScope>("all");
+  // Hides the ~30s iTunes preview rows when the results contain any (see
+  // `hasPreviewRows`). The only real distinction `/api/search` expresses.
+  const [hidePreviews, setHidePreviews] = useState(false);
   // True once the user has (visually) engaged the field, so the glow layer can
   // fade in even before focus-dependent CSS could transition (opacity animates).
   const [fieldFocused, setFieldFocused] = useState(false);
@@ -241,6 +232,20 @@ export default function SearchPage() {
   const [resultQuery, setResultQuery] = useState("");
   // Focus target for the clear button (we hand focus back to the input).
   const inputRef = useRef<HTMLInputElement | null>(null);
+  /**
+   * The modifier printed inside the field's shortcut hint. Computed once on the
+   * client and only ever RENDERED behind `mounted` (the hint is absent from the
+   * server markup and from the hydration render), so a Windows/Linux first paint
+   * can never disagree with the server — and no effect has to write state.
+   */
+  const modKey = useMemo(() => {
+    if (typeof navigator === "undefined") return "⌘";
+    return /Mac|iPhone|iPad|iPod/.test(
+      navigator.platform || navigator.userAgent,
+    )
+      ? "⌘"
+      : "Ctrl";
+  }, []);
 
   // SSR-safe recent-search read: hydration renders zero chips (matching the
   // server), then this effect fills the real list. Writing back happens only
@@ -260,69 +265,122 @@ export default function SearchPage() {
     // pattern (AmbientBackdrop.tsx): the read must happen after mount, and only
     // an effect can promise that, so the resulting setState is intended.
     setRecent(readRecentSearches());
+    setRecentMeta(readRecentMeta());
+  }, []);
+
+  // The user's own playlists, for the Playlists section. IndexedDB, read once
+  // per mount — this page is not the library, so it does not subscribe to
+  // library mutations; /library stays the place that shows live state.
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  useEffect(() => {
+    let alive = true;
+    void getPlaylists().then((rows) => {
+      // Never write after unmount (a fast navigation away from /search).
+      if (alive) setPlaylists(rows);
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const loading = status.phase === "loading";
   // Deferred gate (WS6): hides the skeleton on fast/cached loads and holds it
   // for a minimum window once shown, so nothing blinks.
-  const showSkeleton = useDeferredLoading(loading, { delay: 120, minDisplay: 350 });
+  const showSkeleton = useDeferredLoading(loading, {
+    delay: 120,
+    minDisplay: 350,
+  });
 
-  /** Record a trimmed query as the newest chip (dedupe + cap 8) and persist. */
-  const rememberSearch = useCallback((q: string) => {
+  /**
+   * Record a trimmed query as the newest recent search (dedupe + cap 8) and
+   * persist what its own response said about it, so the panel can show a cover
+   * and a kind instead of a bare string.
+   */
+  const rememberSearch = useCallback((q: string, results: Track[] = []) => {
     // WHY dedupe the COMBINED list: the new query is prepended to the stored
-    // chips, so if it is already stored, a naive prepend duplicates it. That
+    // terms, so if it is already stored, a naive prepend duplicates it. That
     // duplicate key is what React warned about. Running the joined list back
-    // through parseRecent (which dedupes and trims) guarantees unique chips.
+    // through parseRecent (which dedupes and trims) guarantees unique rows.
     const trimmed = q.trim();
     if (!trimmed) return;
     try {
       const next = parseRecent(
-        JSON.stringify([trimmed, ...parseRecent(window.localStorage.getItem(RECENT_KEY))]),
+        JSON.stringify([
+          trimmed,
+          ...parseRecent(window.localStorage.getItem(RECENT_KEY)),
+        ]),
       );
+      const storedMeta = readRecentMeta();
+      const meta: Record<string, RecentMeta> = {};
+      for (const term of next) {
+        // Only the newest query gets a fresh capture; older rows keep theirs.
+        const entry =
+          term === trimmed && results.length > 0
+            ? { art: results[0].artwork, kind: kindOfQuery(term, results) }
+            : storedMeta[term];
+        if (entry) meta[term] = entry;
+      }
       window.localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      window.localStorage.setItem(RECENT_META_KEY, JSON.stringify(meta));
       setRecent(next);
+      setRecentMeta(meta);
     } catch {
-      // Quota/privacy failure: chips still work for this session via setRecent.
+      // Quota/privacy failure: the list still works for this session via state.
     }
   }, []);
 
+  /** Forget one recent search (the row's ✕) from both keys. */
+  const removeRecent = useCallback((term: string) => {
+    try {
+      const next = parseRecent(window.localStorage.getItem(RECENT_KEY)).filter(
+        (item) => item !== term,
+      );
+      const meta = readRecentMeta();
+      delete meta[term];
+      window.localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      window.localStorage.setItem(RECENT_META_KEY, JSON.stringify(meta));
+      setRecent(next);
+      setRecentMeta(meta);
+    } catch {
+      setRecent((prev) => prev.filter((item) => item !== term));
+    }
+  }, []);
 
   const clearRecent = useCallback(() => {
     try {
       window.localStorage.removeItem(RECENT_KEY);
+      window.localStorage.removeItem(RECENT_META_KEY);
     } catch {
       // Nothing to recover — the state below is the source of truth for UI.
     }
     setRecent([]);
+    setRecentMeta({});
   }, []);
 
   /** Programmatic search used by recent-search chips (click re-runs, §4.2). */
-  const runSearch = useCallback(
-    (q: string) => {
-      setQuery(q);
-      // An empty chip can't exist (parseRecent trims), but guard anyway so the
-      // "run now" path can never fetch for a blank query.
-      if (!q.trim()) {
-        abortRef.current?.abort();
-        setTracks([]);
-        setStatus({ phase: "idle" });
-        return;
-      }
-      // Explicit run: cancel the in-flight request NOW rather than waiting for
-      // the effect's cleanup, so the old response can't land in between.
+  const runSearch = useCallback((q: string) => {
+    setQuery(q);
+    // An empty chip can't exist (parseRecent trims), but guard anyway so the
+    // "run now" path can never fetch for a blank query.
+    if (!q.trim()) {
       abortRef.current?.abort();
-      setStatus({ phase: "loading" });
-      // Re-run the effect for this exact query without the typing debounce.
-      setSubmitted(q);
-      setSubmitKey((k) => k + 1);
-      // A chip click must move focus into the field it just filled: the pointer
-      // path would otherwise leave focus on a chip the results replaced, and a
-      // keyboard user's next keystroke would go nowhere. Deferred a tick so the
-      // focus lands after the click's default focus handling.
-      window.setTimeout(() => inputRef.current?.focus(), 0);
-    },
-    [],
-  );
+      setTracks([]);
+      setStatus({ phase: "idle" });
+      return;
+    }
+    // Explicit run: cancel the in-flight request NOW rather than waiting for
+    // the effect's cleanup, so the old response can't land in between.
+    abortRef.current?.abort();
+    setStatus({ phase: "loading" });
+    // Re-run the effect for this exact query without the typing debounce.
+    setSubmitted(q);
+    setSubmitKey((k) => k + 1);
+    // A chip click must move focus into the field it just filled: the pointer
+    // path would otherwise leave focus on a chip the results replaced, and a
+    // keyboard user's next keystroke would go nowhere. Deferred a tick so the
+    // focus lands after the click's default focus handling.
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  }, []);
 
   useEffect(() => {
     // The debounce commits a trimmed query only once typing settles, and parks
@@ -377,22 +435,29 @@ export default function SearchPage() {
         // loading phase in its own event handler.)
         await Promise.resolve();
         if (requestGeneration.current !== generation) return;
-        setStatus((prev) => (prev.phase === "loading" ? prev : { phase: "loading" }));
+        setStatus((prev) =>
+          prev.phase === "loading" ? prev : { phase: "loading" },
+        );
 
-        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=20`, {
-          signal: controller.signal,
-        });
+        const res = await fetch(
+          `/api/search?q=${encodeURIComponent(q)}&limit=20`,
+          {
+            signal: controller.signal,
+          },
+        );
         if (requestGeneration.current !== generation) return;
         // A non-2xx server response still carries the ApiError envelope, but a
         // gateway error page does not — handle both without trusting `res.ok`.
-        const data = (await res.json().catch(() => null)) as SearchResponse | null;
+        const data = (await res
+          .json()
+          .catch(() => null)) as SearchResponse | null;
         if (requestGeneration.current !== generation) return;
         if (data?.ok) {
           setTracks(data.results);
           setResultQuery(q);
           setStatus({ phase: "results" });
-          // Only a real, successful search earns a chip (§4.2 "persisted").
-          rememberSearch(q);
+          // Only a real, successful search earns a row (§4.2 "persisted").
+          rememberSearch(q, data.results);
         } else {
           // Server sent a typed ApiError envelope — surface its friendly message.
           setTracks([]);
@@ -480,58 +545,172 @@ export default function SearchPage() {
     inputRef.current?.focus();
   }, []);
 
-  // Result rows for the current filter. Derived during render (never stored) so
-  // the list can never disagree with the response, and so it stays memo-stable
-  // for TrackList.
-  //
-  // The All/Songs chips were previously pure decoration: they rendered and
-  // responded to clicks, but nothing on the page read `filter`, so they were a
-  // control that did nothing. Track has no result `type` (the API only ever
-  // returns playable tracks), so "Songs" needs an honest, data-derived meaning
-  // instead of a fake one. The one real distinction the API does express is
-  // `isPreview` (a ~30s iTunes preview rather than the full song), so the
-  // filter narrows to FULL-LENGTH SONGS. It is hidden unless the results
-  // actually contain a preview — a chip that provably changes nothing is worse
-  // than no chip at all.
-  const hasPreviewRows = useMemo(() => tracks.some((track) => track.isPreview), [tracks]);
+  // Result rows after the only filter `/api/search` can honestly answer: the
+  // ~30s iTunes preview rows (`isPreview`). Track has no result `type`, so
+  // there is no "podcast" or "audiobook" to filter — those categories are
+  // rendered inert in the chip row instead of pretending to work. The toggle is
+  // offered only when the current results actually contain a preview.
+  const hasPreviewRows = useMemo(
+    () => tracks.some((track) => track.isPreview),
+    [tracks],
+  );
   const visibleTracks = useMemo(
     () =>
-      filter === "songs" && hasPreviewRows
+      hidePreviews && hasPreviewRows
         ? tracks.filter((track) => !track.isPreview)
         : tracks,
-    [tracks, filter, hasPreviewRows],
+    [tracks, hidePreviews, hasPreviewRows],
   );
 
-  const handlePlay = useCallback(
-    (track: Track, index: number) => {
-      // Seed the whole visible list as a queue starting at the clicked row so
-      // NEXT flows through the rest of the results (Phase 2). A lone result is
-      // just a single-track play, so route through the plain requestPlay path.
-      if (visibleTracks.length > 1) {
-        requestPlayQueue(visibleTracks, index);
-      } else {
-        requestPlay(track);
-      }
-    },
-    [visibleTracks]
-  );
+  // Playback handlers live BELOW, next to `sectionTracks`, because the queue a
+  // row seeds depends on which dataset that row came from.
 
-  // Stagger for the recent-chips row (max-8 cap from the shared token).
+  // Stagger for the recent rows (max-8 cap from the shared token).
   const chipStagger = useMemo(() => STAGGER.maxItems, []);
 
-  return (
-    <section className="mx-auto max-w-5xl">
-      {/* Phase 7 route hero: animated example + mood tiles. Presentation only —
-          a tile calls the SAME runSearch the recent-search chips use, so the
-          debounce/abort/generation guards below are unchanged. */}
-      <SearchRouteHero hasQuery={query.length > 0} onPick={runSearch} />
+  // ---------- the four sections, all derived from data the page already has ----------
 
-      {/* ---------- §4.2 hero-style search field ---------- */}
+  /** Trending feed for the browse state and the Popular panel. One request. */
+  const trending = useTrending(14);
+
+  /**
+   * "Browse" is the page before anything has been searched. It is NOT an empty
+   * screen: the same four sections render, fed by /api/trending, and the tab
+   * caption says so out loud instead of letting the rows look like results.
+   */
+  const browsing = status.phase === "idle";
+  const sectionTracks = browsing ? trending : visibleTracks;
+
+  const groups = useMemo<SearchGroups>(() => {
+    const term = browsing ? "" : resultQuery.trim().toLowerCase();
+    // Playlists come from IndexedDB, never from the API (which has none). While
+    // browsing, every non-empty playlist is fair game; after a search, only the
+    // ones whose name matches the query, so the section can never contradict the
+    // query that produced it. Empty playlists are skipped: they cannot play.
+    const playlistRows = playlists
+      .filter((playlist) => playlist.tracks.length > 0)
+      .filter((playlist) => !term || playlist.name.toLowerCase().includes(term))
+      .map((playlist) => ({
+        id: playlist.id,
+        name: playlist.name,
+        tracks: playlist.tracks,
+      }));
+    return {
+      songs: sectionTracks,
+      artists: groupByArtist(sectionTracks),
+      albums: groupByAlbum(sectionTracks),
+      playlists: playlistRows,
+    };
+  }, [browsing, playlists, resultQuery, sectionTracks]);
+
+  const popular = useMemo<PopularSearch[]>(
+    () =>
+      topArtistNames(trending).map((name) => ({
+        term: name,
+        art: trending.find((track) => track.artist === name)?.artwork,
+      })),
+    [trending],
+  );
+
+  const recentRows = useMemo<RecentSearch[]>(
+    () =>
+      recent.slice(0, chipStagger).map((term) => ({
+        term,
+        art: recentMeta[term]?.art,
+        kind: recentMeta[term]?.kind,
+      })),
+    [recent, recentMeta, chipStagger],
+  );
+
+  /** ⌘K / Ctrl+K focuses the field, which is what the hint inside it claims. */
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }
+    };
+    // CAPTURE on purpose. CommandPalette binds the same chord on window in the
+    // bubble phase; whichever listener runs first owns the key. Register order
+    // would decide that by accident (and it differs between a cold load and a
+    // client-side navigation), so this handler claims the chord structurally and
+    // the palette stands down when it sees defaultPrevented.
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, []);
+
+  /**
+   * Play a Songs row. The queue is seeded from the dataset the row actually came
+   * from — the search response, or the trending feed while browsing — so NEXT
+   * flows through what is on screen. A lone row is a plain single play.
+   */
+  const handlePlay = useCallback(
+    (track: Track, index: number) => {
+      if (sectionTracks.length > 1) requestPlayQueue(sectionTracks, index);
+      else requestPlay(track);
+    },
+    [sectionTracks],
+  );
+
+  /** Play a playlist from the Playlists section: its own tracks, in its order. */
+  const handlePlayPlaylist = useCallback((tracks: Track[], index: number) => {
+    if (tracks.length === 0) return;
+    if (tracks.length > 1) requestPlayQueue(tracks, 0);
+    else requestPlay(tracks[index] ?? tracks[0]);
+  }, []);
+
+  /** Is there anything at all to section? Drives whether the tabs render. */
+  const hasSections =
+    groups.songs.length +
+      groups.artists.length +
+      groups.albums.length +
+      groups.playlists.length >
+    0;
+
+  /**
+   * The line beside the tabs. It names what the rows ARE, because the same four
+   * sections are used twice: for a live search, and for the trending feed before
+   * you type. Without it, trending rows would read as results for a query that
+   * was never made. Short on purpose — it sits on the same line as the tabs and
+   * truncates rather than pushing them off-screen.
+   */
+  const sectionCaption = browsing
+    ? "Trending now"
+    : `${visibleTracks.length} result${visibleTracks.length === 1 ? "" : "s"} for “${resultQuery}”`;
+
+  return (
+    <section className="mx-auto max-w-6xl">
+      {/* ---------- page header ----------
+          The reference opens with the route name at display size and one line of
+          promise under it. Same fluid type tokens the library hero uses
+          (sonic-type-display / sonic-hero-title / sonic-type-lead), so the two
+          routes collapse and reflow on scroll as one system instead of two. */}
+      <header className="z-in relative">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute -inset-x-2 -top-2 -z-10 h-40 rounded-3xl bg-gradient-to-br from-accent/15 via-accent-2/10 to-transparent"
+        />
+        <h1 className="sonic-type-display sonic-hero-title font-bold tracking-tight text-text">
+          Search
+        </h1>
+        <span
+          aria-hidden
+          className="sonic-hero-title-rule mt-1 block h-px bg-accent/40"
+        />
+        <p className="sonic-type-lead mt-1 text-muted">
+          Find songs, artists, albums and playlists.
+        </p>
+      </header>
+
+      {/* ---------- the field ---------- */}
       <form
-        className="relative mt-4"
+        className="z-in relative mt-5"
         onSubmit={handleSubmit}
         role="search"
-        aria-label="Search songs"
+        aria-label="Search songs, artists, albums and playlists"
       >
         {/* Pre-blurred static glow layer behind the pill. Its OPACITY animates
             on focus (§1.5 pattern) — the blur itself is baked in statically and
@@ -541,21 +720,24 @@ export default function SearchPage() {
           className={cn(
             "pointer-events-none absolute -inset-1 rounded-2xl bg-accent/30 blur-lg",
             "transition-opacity duration-[var(--dur-standard)] ease-out",
-            { "opacity-100": fieldFocused && !loading, "opacity-0": !(fieldFocused && !loading) },
+            {
+              "opacity-100": fieldFocused && !loading,
+              "opacity-0": !(fieldFocused && !loading),
+            },
           )}
         />
-        <div className="relative flex h-14 items-center rounded-full border border-border bg-surface/90 pl-5 pr-3 transition-colors duration-[var(--dur-standard)] focus-within:border-accent">
+        <div className="relative flex h-14 items-center rounded-2xl border border-border bg-surface/90 pl-4 pr-2 transition-colors duration-[var(--dur-standard)] focus-within:border-accent">
           <SearchIcon className="h-5 w-5 shrink-0 text-muted" aria-hidden />
           <input
             ref={inputRef}
             type="search"
             autoComplete="off"
-            placeholder="Search by song or artist…"
+            placeholder="What do you want to listen to?"
             value={query}
             onChange={(e) => handleQueryChange(e.target.value)}
             onFocus={() => setFieldFocused(true)}
             onBlur={() => setFieldFocused(false)}
-            aria-label="Search by song or artist"
+            aria-label="Search songs, artists, albums and playlists"
             className={cn(
               "h-full min-w-0 flex-1 bg-transparent px-3 text-base text-text",
               "placeholder:text-muted focus:outline-none",
@@ -564,7 +746,20 @@ export default function SearchPage() {
           />
           {/* Inline "searching" state (§4.2): equalizer bars while in flight —
               distinct from the cleared field and always visible, not hover-gated. */}
-          {loading && <EqualizerBars className="mr-1 h-4 w-5 shrink-0" playing />}
+          {loading && (
+            <EqualizerBars className="mr-1 h-4 w-5 shrink-0" playing />
+          )}
+          {/* The shortcut the page actually binds (focus + select). Decorative:
+              the field's own aria-label is the accessible name, and the glyph is
+              read after mount only, because the modifier is platform-dependent. */}
+          {mounted && !query && (
+            <kbd
+              aria-hidden
+              className="mr-1 hidden h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-surface-2 px-2 text-[11px] font-medium text-muted sm:flex"
+            >
+              {modKey} K
+            </kbd>
+          )}
           {/* Clear button: revealed only when there is something to clear, a real
               44px target, never hover-gated (unchanged WS6 contract). */}
           {query.length > 0 && (
@@ -580,44 +775,96 @@ export default function SearchPage() {
         </div>
       </form>
 
-      {/* ---------- §4.2 recent-search chips (client-only after mount) ----------
-          The region's height is RESERVED at all times. Before, the chip row only
-          existed when there was a recent query, so the field, the filter row and
-          every result below jumped up as soon as the first search replaced the
-          prompt with results — the filter row is pinned by this min-height and
-          the chips simply fill it (progressively: chips are recorded when a
-          response ARRIVES, so they appear after the second search in a season).
-          `mounted` gates the CLIENT-ONLY content; the box itself is SSR-stable. */}
-      <div className="mt-3 flex min-h-11 items-center gap-2">
-        {mounted && recent.length > 0 && (
-          <>
-            <div className="sonic-edge-fade flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
-              {recent.slice(0, chipStagger).map((label) => (
-                <RecentChip key={label} label={label} onClick={() => runSearch(label)} />
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={clearRecent}
-              aria-label="Clear recent searches"
-              className="h-11 shrink-0 rounded-full px-3 text-xs font-medium text-muted transition-colors duration-[var(--dur-micro)] hover:bg-surface-2 hover:text-text active:scale-[0.97]"
-            >
-              Clear
-            </button>
-          </>
-        )}
-      </div>
-
-      {/* ---------- filter chips — shown only when they can actually filter ---------- */}
-      {hasPreviewRows && (
-        <div className="mt-2 flex items-center gap-2" role="group" aria-label="Filter results">
-          <FilterChip label="All" active={filter === "all"} onClick={() => setFilter("all")} />
-          <FilterChip
-            label="Full songs"
-            active={filter === "songs"}
-            onClick={() => setFilter("songs")}
+      {/* ---------- category chips ----------
+          One row of content types, and the SAME `scope` the result tabs below
+          read and write, so the two controls can never disagree. Podcasts and
+          audiobooks are rendered inert with the reason in their tooltip: this
+          app has no source for them, and a chip that opens an empty list is a
+          control that lies. */}
+      <ChipRow group="search-scope">
+        <div
+          className="z-in sonic-edge-fade mt-4 flex items-center gap-2 snap-x snap-proximity overflow-x-auto pb-1"
+          role="group"
+          aria-label="Content type"
+        >
+          <Chip
+            label="All"
+            active={scope === "all"}
+            onClick={() => setScope("all")}
           />
-          <span className="text-xs text-muted">Hide 30-second previews</span>
+          <Chip
+            label="Music"
+            active={scope === "songs"}
+            onClick={() => setScope("songs")}
+          />
+          <Chip
+            label="Playlists"
+            active={scope === "playlists"}
+            onClick={() => setScope("playlists")}
+          />
+          <Chip
+            label="Albums"
+            active={scope === "albums"}
+            onClick={() => setScope("albums")}
+          />
+          <Chip
+            label="Artists"
+            active={scope === "artists"}
+            onClick={() => setScope("artists")}
+          />
+          <Chip
+            label="Podcasts"
+            active={false}
+            unavailable="No podcast source in this app yet"
+          />
+          <Chip
+            label="Audiobooks"
+            active={false}
+            unavailable="No audiobook source in this app yet"
+          />
+        </div>
+      </ChipRow>
+
+      {/* ---------- discovery panels, before you search ----------
+          Suggested (editorial), Recently Searched (this page's own localStorage,
+          with a per-row ✕ and Clear all) and Popular (the artists a real
+          /api/trending response mentions most). They stand down the moment a
+          query is live, because that is when the screen belongs to results. */}
+      {browsing && (
+        <div className="z-in mt-4">
+          <SearchDiscovery
+            recent={recentRows}
+            popular={popular}
+            onPick={runSearch}
+            onRemoveRecent={removeRecent}
+            onClearRecent={clearRecent}
+          />
+        </div>
+      )}
+
+      {/* ---------- the one filter the API can honestly answer ---------- */}
+      {!browsing && hasPreviewRows && (
+        <div className="z-in mt-4 flex items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={hidePreviews}
+            onClick={() => setHidePreviews((prev) => !prev)}
+            className={cn(
+              "flex h-11 items-center rounded-full border px-3.5 text-xs font-semibold",
+              "transition-colors duration-[var(--dur-micro)] active:scale-[0.97] focus-visible:outline-none",
+              hidePreviews
+                ? "border-accent bg-accent/15 text-text"
+                : "border-border bg-surface text-muted hover:border-accent/50 hover:text-text",
+            )}
+          >
+            {hidePreviews
+              ? "Showing full songs only"
+              : "Hide 30-second previews"}
+          </button>
+          <span className="text-xs text-muted">
+            {tracks.length - visibleTracks.length} of {tracks.length} matches
+            are previews
+          </span>
         </div>
       )}
 
@@ -635,18 +882,15 @@ export default function SearchPage() {
               : ""}
       </p>
 
-      <div className="mt-5">
-        {status.phase === "idle" && (
-          <EmptyState
-            headingLevel={2}
-            icon={<SearchIcon className="h-20 w-20" />}
-            title="Search for a song"
-            description="Try an artist, track or album name."
-          />
-        )}
-
+      <div className="z-in mt-5">
+        {/* Loading — the deferred skeleton, so a fast or cached response never
+            flashes it (unchanged WS6 gate). */}
         {showSkeleton && (
-          <div className="flex flex-col gap-1" aria-busy="true" aria-label="Loading results">
+          <div
+            className="flex flex-col gap-1"
+            aria-busy="true"
+            aria-label="Loading results"
+          >
             {Array.from({ length: 6 }, (_, i) => (
               <TrackRowSkeleton key={i} />
             ))}
@@ -671,39 +915,55 @@ export default function SearchPage() {
           />
         )}
 
-        {status.phase === "results" && tracks.length > 0 && (
-          <Highlight query={resultQuery}>
-            <TrackList tracks={visibleTracks} onPlay={handlePlay} layoutPrefix="shelf-trending" />
+        {/* The sections. Same component for a live search and for the browse
+            state; `Highlight` is given the query that produced the rows (empty
+            while browsing, so trending titles are never marked up as matches). */}
+        {!showSkeleton && status.phase !== "error" && hasSections && (
+          <Highlight query={browsing ? "" : resultQuery}>
+            <SearchSections
+              groups={groups}
+              scope={scope}
+              onScope={setScope}
+              caption={sectionCaption}
+              handlers={{
+                onPlayTrack: handlePlay,
+                onPlayQueue: handlePlayPlaylist,
+                onSearch: runSearch,
+              }}
+            />
           </Highlight>
         )}
 
-        {/* Every row was preview-only and got filtered out: the result set is
-            non-empty but nothing is visible, so say so instead of a blank gap
-            under the filter chips. */}
-        {status.phase === "results" && tracks.length > 0 && visibleTracks.length === 0 && (
-          <EmptyState
-            headingLevel={2}
-            icon={<SearchIcon className="h-20 w-20" />}
-            title="No full songs here"
-            description="Every match for this search is a 30-second preview. Switch back to All to see them."
-            action={
-              <button
-                type="button"
-                onClick={() => setFilter("all")}
-                className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2"
-              >
-                Show all results
-              </button>
-            }
-          />
-        )}
+        {/* Every match was a 30-second preview and the toggle hid them all: the
+            result set is non-empty but nothing is visible, so say so instead of
+            leaving a blank gap under the tabs. */}
+        {!showSkeleton &&
+          status.phase === "results" &&
+          tracks.length > 0 &&
+          visibleTracks.length === 0 && (
+            <EmptyState
+              headingLevel={2}
+              icon={<SearchIcon className="h-20 w-20" />}
+              title="No full songs here"
+              description="Every match for this search is a 30-second preview. Show them again to play one."
+              action={
+                <button
+                  type="button"
+                  onClick={() => setHidePreviews(false)}
+                  className="h-11 rounded-lg bg-accent px-6 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2"
+                >
+                  Show all results
+                </button>
+              }
+            />
+          )}
 
         {/* A search that returned nothing is a distinct state from "never
             searched", so it gets its own empty message. The query echoed here is
             the one that actually produced the response — `debouncedQuery` can
             already have moved on (or been emptied) by the time the empty result
             lands, which would otherwise name the wrong query or nothing at all. */}
-        {status.phase === "results" && tracks.length === 0 && (
+        {!showSkeleton && status.phase === "results" && tracks.length === 0 && (
           <EmptyState
             headingLevel={2}
             icon={<SearchIcon className="h-20 w-20" />}
@@ -723,6 +983,16 @@ export default function SearchPage() {
               </button>
             }
           />
+        )}
+
+        {/* Nothing typed yet AND the trending feed is unavailable: the panels
+            above already explain what to do, so this only fills the gap under
+            them rather than repeating the same sentence twice. */}
+        {!showSkeleton && browsing && !hasSections && (
+          <p className="py-6 text-center text-sm text-muted">
+            Trending is unavailable right now — the search box above still
+            works.
+          </p>
         )}
       </div>
     </section>

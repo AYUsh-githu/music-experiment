@@ -31,32 +31,65 @@ import {
 } from "@/lib/client/db";
 import type { Playlist } from "@/lib/client/db";
 import TrackRow from "@/components/track/TrackRow";
-import TrackContextMenu from "@/components/track/TrackContextMenu";
-import { HistoryShelfSkeleton } from "@/components/ui/Skeleton";
+import { ActionRow } from "@/components/library/ActionRow";
+import { PlaylistCard } from "@/components/library/PlaylistCard";
+import Chip, { ChipRow } from "@/components/ui/Chip";
+import LibraryTiles, {
+  type LibraryTileScope,
+} from "@/components/library/LibraryTiles";
+import LibraryShelves from "@/components/library/LibraryShelves";
+import LibraryGroups, {
+  type LibraryGroup,
+} from "@/components/library/LibraryGroups";
+import LibrarySongsTable, {
+  type LibrarySongRow,
+  type LibrarySongSort,
+  type LibrarySongView,
+} from "@/components/library/LibrarySongsTable";
+import { groupByAlbum, groupByArtist } from "@/lib/client/searchGroups";
+import { HistoryShelfSkeleton, SkeletonBlock } from "@/components/ui/Skeleton";
 import EmptyState, { AlertIcon } from "@/components/ui/EmptyState";
-import LibraryBadges from "@/components/library/LibraryBadges";
-import LibraryRouteHero from "@/components/library/LibraryRouteHero";
 import Artwork from "@/components/track/Artwork";
 import { requestPlayQueue } from "@/lib/client/playerBridge";
-import { usePlayer, LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
+import { LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
 import { useDialog } from "@/lib/client/useDialog";
 import { toast } from "@/lib/client/toast";
 import { useDeferredLoading } from "@/hooks/useDeferredLoading";
 import { useCanHover } from "@/hooks/useCanHover";
 import { usePageVisible } from "@/hooks/usePageVisible";
-import EqualizerBars from "@/components/ui/EqualizerBars";
-import { Play, Heart, Clock, Library } from "@/components/ui/icons";
-import { motion } from "framer-motion";
-import { revealTransition, DUR, EASE } from "@/lib/client/motion";
+import {
+  Play,
+  Heart,
+  Clock,
+  Library,
+  Search as SearchIcon,
+  X as XIcon,
+} from "@/components/ui/icons";
 import { cn } from "@/components/track/cn";
 
-const TABS = [
-  { id: "favorites", label: "Favorites" },
-  { id: "playlists", label: "Playlists" },
-  { id: "history", label: "History" },
-] as const;
+/**
+ * The three IndexedDB collections this page reads. The section selector above
+ * them has six values, because the reference splits the same three stores into
+ * more views (albums and artists are GROUPED from saved + played tracks, and
+ * "All" is the overview) — but a refresh is still keyed on the store, never on
+ * the view, so switching views cannot re-read anything unnecessarily.
+ */
+type Tab = "favorites" | "playlists" | "history";
 
-type Tab = (typeof TABS)[number]["id"];
+/** Which section the page shows. "all" is the overview. */
+type Scope = "all" | "playlists" | "albums" | "artists" | "liked" | "history";
+
+/** Which store a scope is drawn from, and therefore which read refreshes it. */
+const SCOPE_TAB: Record<Scope, Tab | null> = {
+  all: null,
+  playlists: "playlists",
+  albums: null,
+  artists: null,
+  liked: "favorites",
+  history: "history",
+};
+
+type LibrarySort = LibrarySongSort;
 
 /**
  * Which tab's data failed to load. IndexedDB reads are non-throwing by contract,
@@ -65,37 +98,6 @@ type Tab = (typeof TABS)[number]["id"];
  * page; surface per-section retry").
  */
 type SectionError = Partial<Record<Tab, true>>;
-
-/** Seconds -> "m:ss" (273 -> "4:33"). Tolerates missing data. Mirrors TrackRow. */
-function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "—";
-  const total = Math.round(seconds);
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
-/**
- * Filled heart for "remove this favorite". Drawn locally rather than reusing
- * ui/icons' Heart: that icon's outline geometry does not fill cleanly, and an
- * outline heart on a "remove" action reads as "not yet favorited".
- */
-function FilledHeartIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5 fill-current" aria-hidden>
-      <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35Z" />
-    </svg>
-  );
-}
-
-/** Removal glyph for "take this track out of the playlist". */
-function RemoveIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5 fill-current" aria-hidden>
-      <path d="M6 12h12v2H6z" />
-    </svg>
-  );
-}
 
 /** One history row plus the play time it was recorded at (F9 residual). */
 interface HistoryEntry {
@@ -118,7 +120,9 @@ interface HistoryEntry {
  * The result can never exceed the length of the input list, i.e. the existing
  * shelf length, so deduping never grows the list.
  */
-function dedupeHistoryWithTimestamps(rows: Array<{ track: Track; at: number }>): HistoryEntry[] {
+function dedupeHistoryWithTimestamps(
+  rows: Array<{ track: Track; at: number }>,
+): HistoryEntry[] {
   const seen = new Set<string>();
   const out: HistoryEntry[] = [];
   for (const row of rows) {
@@ -126,7 +130,8 @@ function dedupeHistoryWithTimestamps(rows: Array<{ track: Track; at: number }>):
     seen.add(row.track.id);
     // A malformed/absent tick degrades to null, which suppresses the label and
     // leaves the row rendering exactly as it did before this upgrade.
-    const at = typeof row.at === "number" && Number.isFinite(row.at) ? row.at : null;
+    const at =
+      typeof row.at === "number" && Number.isFinite(row.at) ? row.at : null;
     out.push({ track: row.track, at });
   }
   return out;
@@ -148,7 +153,10 @@ function formatRelativeTime(at: number | null): string | null {
   // Anything under a minute (including small negative clock skew) reads as "now".
   if (seconds < 60) return "just now";
   try {
-    const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
+    const rtf = new Intl.RelativeTimeFormat(undefined, {
+      numeric: "auto",
+      style: "short",
+    });
     const minutes = Math.round(seconds / 60);
     if (minutes < 60) return rtf.format(-minutes, "minute");
     const hours = Math.round(minutes / 60);
@@ -199,310 +207,13 @@ function SectionErrorState({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-/**
- * One playable row with an injected trailing action (heart / remove). Used where
- * TrackList's plain contract doesn't fit because we need an action button.
- * Mirror of TrackRow: whole row plays, explicit button is the focusable control.
- * `icon` is an explicit discriminator rather than inferred from the label, so
- * the rendered glyph can never drift from the caller's intent.
- *
- * Active-track indicator (F7): matches TrackRow — the index becomes
- * EqualizerBars (the WS0 canonical indicator) driven by the player's `playing`
- * state, the title turns accent, aria-current="true" marks the row, and the
- * index/bars slot keeps a FIXED width so swapping number for bars is CLS-free.
- * F3: the trailing action button is capability-gated (useCanHover) so it stays
- * visible on large touch screens instead of being hidden by a width breakpoint.
- * WS2: 0.98 press-scale and a long-press / right-click track menu.
- *
- * `meta` (F9 residual) is an optional relative-age caption ("2 h ago") rendered
- * beside the duration. It is omitted entirely when the timestamp is missing, so
- * a row with no usable tick is byte-identical to its pre-upgrade markup.
- */
-function ActionRow({
-  track,
-  index,
-  onPlay,
-  actionLabel,
-  icon,
-  onAction,
-  meta,
-}: {
-  track: Track;
-  index: number;
-  onPlay: (track: Track, index: number) => void;
-  actionLabel: string;
-  /** Which glyph to draw: a filled heart (remove favorite) or a minus (remove track). */
-  icon: "heart" | "remove";
-  onAction: (track: Track) => void;
-  /** Optional relative recency label ("2 h ago"). Null/absent renders nothing. */
-  meta?: string | null;
-}) {
-  const { currentTrack, playing, togglePlay } = usePlayer();
-  const isCurrent = currentTrack?.id === track.id;
-  const isPlayingCurrent = isCurrent && playing;
-  const canHover = useCanHover();
-  // Long-press / right-click surface for the shared track menu (F8).
-  const surfaceRef = useRef<HTMLDivElement | null>(null);
-
-  function triggerPlay() {
-    // Tapping the current row toggles play/pause; anything else starts it.
-    if (isCurrent) togglePlay();
-    else onPlay(track, index);
-  }
-
-  return (
-    <div
-      ref={surfaceRef}
-      onClick={triggerPlay}
-      aria-current={isCurrent ? "true" : undefined}
-      className={cn(
-        "group flex min-h-12 cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5",
-        "transition-[background-color,transform] duration-[var(--dur-micro)] active:scale-[0.98]",
-        // A white wash (not flat bg-surface-2) so the hover state reads over any
-        // artwork-neutral surface — matches TrackRow exactly.
-        "hover:bg-surface-2",
-      )}
-    >
-      {/* Index / now-playing equalizer. Fixed width — no layout shift (F7). */}
-      <div className="w-6 shrink-0 text-center">
-        {isCurrent ? (
-          <EqualizerBars className="inline-flex h-4 w-4" playing={isPlayingCurrent} />
-        ) : (
-          <span className="text-xs tabular-nums text-muted">{index + 1}</span>
-        )}
-      </div>
-
-      <Artwork track={track} />
-      <div className="min-w-0 flex-1">
-        <p
-          className={cn("truncate text-sm font-medium transition-colors", {
-            "text-accent": isCurrent,
-            "text-text": !isCurrent,
-          })}
-          title={track.title}
-        >
-          {track.title}
-        </p>
-        <p className="truncate text-xs text-muted" title={track.artist}>
-          {track.artist}
-        </p>
-      </div>
-      <span className="shrink-0 text-xs tabular-nums text-muted">
-        {formatDuration(track.duration)}
-      </span>
-
-      {/* Relative recency (F9 residual): a small static label between the
-          duration and the actions, rendered only when a valid timestamp exists
-          so a history row without one keeps its original layout exactly. */}
-      {meta && (
-        <span className="shrink-0 text-[11px] text-muted/80" title={meta}>
-          {meta}
-        </span>
-      )}
-
-      {/* "…" menu (F3/F8): gated on pointer capability, with the row itself as
-          the long-press / right-click surface. */}
-      <TrackContextMenu
-        track={track}
-        label={`More options for ${track.title}`}
-        pressSurfaceRef={surfaceRef}
-        triggerClassName={cn({
-          "opacity-100": !canHover,
-          "opacity-0 group-hover:opacity-100 focus-visible:opacity-100": canHover,
-        })}
-      />
-
-      <button
-        type="button"
-        aria-label={actionLabel}
-        onClick={(e) => {
-          // Row click plays; the button must not double-play, so stop the bubble.
-          e.stopPropagation();
-          onAction(track);
-        }}
-        className={cn(
-          // 44px hit area (rule 3) even though the glyph is 20px.
-          "grid h-11 w-11 shrink-0 place-items-center rounded-full text-muted",
-          "transition-[color,background-color,opacity] duration-[var(--dur-micro)]",
-          "hover:bg-surface hover:text-accent focus-visible:text-accent",
-          // Capability gate (F3): always reachable when hover is unavailable.
-          {
-            "opacity-100": !canHover,
-            "opacity-0 group-hover:opacity-100 focus-visible:opacity-100": canHover,
-          },
-        )}
-      >
-        {icon === "heart" ? <FilledHeartIcon /> : <RemoveIcon />}
-      </button>
-    </div>
-  );
-}
-
-/**
- * One cell of the collage. A raw <img> here (the Artwork component is sized for
- * a square tile, not a grid cell), so the failure path is owned locally: an
- * artwork URL that 404s would otherwise draw the browser's broken-image glyph
- * inside the cover. On error the cell degrades to the track's initial on the
- * surface tile — the collage keeps its grid and never shows a broken icon.
- */
-function MosaicCell({ track, className }: { track: Track; className?: string }) {
-  const [failed, setFailed] = useState(false);
-  const initial = (track.title.trim().charAt(0) || "♪").toUpperCase();
-
-  return (
-    <span className={cn("relative block overflow-hidden bg-surface-2", className)}>
-      {failed || !track.artwork ? (
-        <span className="grid h-full w-full place-items-center text-xs font-bold text-muted">
-          {initial}
-        </span>
-      ) : (
-        // eslint-disable-next-line @next/next/no-img-element -- tiny collage thumbs; plain img matches the Artwork component's plain-img policy.
-        <img
-          src={track.artwork}
-          alt=""
-          loading="lazy"
-          onError={() => setFailed(true)}
-          className="h-full w-full object-cover"
-        />
-      )}
-    </span>
-  );
-}
-
-/**
- * §4.1 playlist cover mosaic: a 2×2 collage of the first 4 track artworks,
- * built client-side purely from data already loaded from IndexedDB (no API).
- * Fewer than 2 artworks falls back to a two-color gradient cover with the
- * playlist's initial (Deezer-style), because a 1-up crop of a single artwork
- * would read as a broken grid while 2 can form a real (asymmetric) collage.
- * Fixed aspect square via `aspect-square` — never animated dimensions.
- */
-function PlaylistMosaic({ tracks, name }: { tracks: Track[]; name: string }) {
-  const shown = tracks.slice(0, 4);
-  if (shown.length < 2) {
-    const initial = (name.trim().charAt(0) || "♪").toUpperCase();
-    return (
-      <div
-        aria-hidden
-        className="grid aspect-square w-full place-items-center rounded-lg bg-gradient-to-br from-accent to-accent-2 text-2xl font-bold text-on-accent"
-      >
-        {initial}
-      </div>
-    );
-  }
-  return (
-    <div
-      aria-hidden
-      className="grid aspect-square w-full grid-cols-2 grid-rows-2 gap-[2px] overflow-hidden rounded-lg bg-surface-2"
-    >
-      {shown.map((track, i) => (
-        // 2 covers: first spans the left column. 3 covers: prescribed cells —
-        // (0) left-top 1x1, (1) right-top 1x1, (2) spans the full bottom row
-        // via col-span-2. 4 covers: plain 2×2.
-        <MosaicCell
-          key={track.id}
-          track={track}
-          className={cn(
-            shown.length === 2 && i === 0 && "row-span-2",
-            shown.length === 3 && i === 2 && "col-span-2",
-          )}
-        />
-      ))}
-    </div>
-  );
-}
-
-/**
- * §4.1 playlist card — B's TrackCard primitives pattern re-hosted HERE (this
- * file owns it; TrackCard itself is untouched). Card: mosaic cover, name +
- * track count, lift -4px + shadow grow on hover (opacity-animated shadow
- * LAYER — never animating box-shadow), a hover-revealed play FAB
- * (capability-gated via useCanHover, whole-card tap as the touch path), and a
- * 0.97 press scale. Whole card toggles expansion (same as the old header
- * button); keyboard users get a real <button>. The appear/expanded chevron is
- * replaced by rotate-90 on the ChevronRight-style glyph — rotation is a
- * transform, so it stays inside the motion rules.
- *
- * Expansion behavior, row rendering and per-playlist actions all stay in the
- * existing code below — this card is only the collapsed header surface.
- */
-function PlaylistCard({
-  playlist,
-  open,
-  onToggle,
-  index,
-  canHover,
-}: {
-  playlist: Playlist;
-  open: boolean;
-  onToggle: () => void;
-  index: number;
-  canHover: boolean;
-}) {
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={revealTransition(index)}
-      className="group relative min-w-0"
-      // The grid is a list (see the caller); this is its item. The expanded
-      // state itself belongs to the inner <button>, which is the interactive
-      // element — aria-expanded on a non-interactive wrapper is not exposed.
-      role="listitem"
-    >
-      {/* Lift shadow: pre-rendered layer, opacity-only on hover (§4). */}
-      <span
-        aria-hidden
-        className={cn(
-          "pointer-events-none absolute -inset-0.5 -z-10 rounded-xl opacity-0 shadow-xl shadow-[var(--shadow-elev-3)]",
-          "transition-opacity duration-[var(--dur-standard)] ease-out",
-          canHover && "group-hover:opacity-100",
-        )}
-      />
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        aria-label={`${open ? "Collapse" : "Expand"} playlist ${playlist.name} (${playlist.tracks.length} tracks)`}
-        className={cn(
-          "block w-full rounded-xl border border-border bg-surface p-3 text-left",
-          "transition-transform duration-[var(--dur-standard)] ease-out",
-          "active:scale-[0.97] focus-visible:outline-none",
-          canHover && "group-hover:-translate-y-1",
-        )}
-      >
-        <div className="relative">
-          <PlaylistMosaic tracks={playlist.tracks} name={playlist.name} />
-          {/* Hover play FAB: scales in (§1.5 primitive); on touch (no hover)
-              it is hidden — whole-card tap still expands, and the Play button
-              inside the expanded panel is always visible, so play remains
-              reachable without hover. */}
-          {canHover && (
-            <span
-              aria-hidden
-              className={cn(
-                "pointer-events-none absolute bottom-2 right-2 grid h-10 w-10 place-items-center rounded-full bg-accent text-on-accent shadow-lg",
-                "scale-75 opacity-0 transition-[opacity,transform] duration-[var(--dur-standard)] ease-out",
-                "group-hover:scale-100 group-hover:opacity-100",
-              )}
-            >
-              <Play className="ml-0.5 h-4 w-4" />
-            </span>
-          )}
-        </div>
-        <span className="mt-2 block truncate text-sm font-semibold text-text" title={playlist.name}>
-          {playlist.name}
-        </span>
-        <span className="block text-xs text-muted">
-          {playlist.tracks.length} track{playlist.tracks.length === 1 ? "" : "s"}
-        </span>
-      </button>
-    </motion.div>
-  );
-}
-
 export default function LibraryPage() {
-  const [tab, setTab] = useState<Tab>("favorites");
+  const [scope, setScope] = useState<Scope>("all");
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [librarySort, setLibrarySort] = useState<LibrarySort>("recent");
+  // The All Songs block's two layouts. Kept here (not inside the table) so the
+  // choice survives switching sections and coming back.
+  const [songsView, setSongsView] = useState<LibrarySongView>("list");
   // Capability gate (§4.1 hover primitives): hoisted once here so the playlist
   // grid consumes it without a hook per card.
   const canHover = useCanHover();
@@ -528,7 +239,9 @@ export default function LibraryPage() {
 
   // "Add song" mini-flow: inline search + picked results for the expanded playlist.
   const [addQuery, setAddQuery] = useState("");
-  const [addStatus, setAddStatus] = useState<"idle" | "loading" | "error">("idle");
+  const [addStatus, setAddStatus] = useState<"idle" | "loading" | "error">(
+    "idle",
+  );
   const [addResults, setAddResults] = useState<Track[]>([]);
   const [addError, setAddError] = useState("");
   // True once the user has run an add-search. Distinguishes "never searched"
@@ -661,14 +374,21 @@ export default function LibraryPage() {
   }, [loadFavorites, loadPlaylists, loadHistory]);
 
   // On tab switch, re-fetch that tab's data so it reflects the latest state.
-  const handleTabChange = useCallback(
-    (next: Tab) => {
-      setTab(next);
-      if (next === "favorites") void loadFavorites();
-      if (next === "playlists") void loadPlaylists();
-      if (next === "history") void loadHistory();
+  const handleScopeChange = useCallback(
+    (next: Scope) => {
+      setScope(next);
+      // Artist sorting has no meaning for playlist names; return to the
+      // chronological playlist order when switching into that collection.
+      if (next === "playlists" && librarySort === "artist")
+        setLibrarySort("recent");
+      // Refresh only the store the new view reads, exactly as the old tab bar
+      // did — an albums/artists/all view is derived and needs no re-read.
+      const store = SCOPE_TAB[next];
+      if (store === "favorites") void loadFavorites();
+      if (store === "playlists") void loadPlaylists();
+      if (store === "history") void loadHistory();
     },
-    [loadFavorites, loadPlaylists, loadHistory]
+    [loadFavorites, loadPlaylists, loadHistory, librarySort],
   );
 
   /* ----------------------------- Favorites ----------------------------- */
@@ -686,7 +406,7 @@ export default function LibraryPage() {
       }
       await loadFavorites();
     },
-    [loadFavorites]
+    [loadFavorites],
   );
 
   /* ----------------------------- Playlists ----------------------------- */
@@ -765,7 +485,7 @@ export default function LibraryPage() {
         toast.success("Playlist renamed");
       });
     },
-    [exclusive, loadPlaylists, dialog]
+    [exclusive, loadPlaylists, dialog],
   );
 
   const handleDeletePlaylist = useCallback(
@@ -810,7 +530,7 @@ export default function LibraryPage() {
         });
       });
     },
-    [exclusive, loadPlaylists, dialog]
+    [exclusive, loadPlaylists, dialog],
   );
 
   const handleRemoveFromPlaylist = useCallback(
@@ -826,7 +546,7 @@ export default function LibraryPage() {
       }
       await loadPlaylists();
     },
-    [loadPlaylists]
+    [loadPlaylists],
   );
 
   const handleAddToPlaylist = useCallback(
@@ -841,7 +561,7 @@ export default function LibraryPage() {
       toast.success(`Added to playlist`);
       void loadPlaylists();
     },
-    [loadPlaylists]
+    [loadPlaylists],
   );
 
   /* ------------------------- "Add song" search ------------------------- */
@@ -866,11 +586,16 @@ export default function LibraryPage() {
     // its own "nothing found" empty message (see render below).
     setAddTouched(true);
     try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=6`, {
-        signal: controller.signal,
-      });
+      const res = await fetch(
+        `/api/search?q=${encodeURIComponent(q)}&limit=6`,
+        {
+          signal: controller.signal,
+        },
+      );
       // A gateway error page has no JSON envelope — survive it like a failure.
-      const data = (await res.json().catch(() => null)) as SearchResponse | null;
+      const data = (await res
+        .json()
+        .catch(() => null)) as SearchResponse | null;
       // A newer search may have superseded us while this one was parsing.
       if (controller.signal.aborted) return;
       if (data && data.ok) {
@@ -881,7 +606,9 @@ export default function LibraryPage() {
         setAddResults([]);
         setAddStatus("error");
         setAddError(
-          data && !data.ok ? data.message : "Couldn't search. Please try again.",
+          data && !data.ok
+            ? data.message
+            : "Couldn't search. Please try again.",
         );
       }
     } catch (err) {
@@ -939,72 +666,491 @@ export default function LibraryPage() {
   // keep a stable dependency across renders of an as-yet-unloaded tab.
   const noHistory = useMemo<HistoryEntry[]>(() => [], []);
   const historyRows = useMemo(() => history ?? noHistory, [history, noHistory]);
-  const historyTracks = useMemo(() => historyRows.map((entry) => entry.track), [historyRows]);
   const historyMetas = useMemo(
     () => historyRows.map((entry) => formatRelativeTime(entry.at)),
-    [historyRows]
+    [historyRows],
   );
+  const normalizedLibraryQuery = libraryQuery.trim().toLocaleLowerCase();
+
+  /** Does this track match the in-library field? Title, artist or album. */
+  const matchesQuery = useCallback(
+    (haystacks: string[]) =>
+      !normalizedLibraryQuery ||
+      haystacks.some((value) =>
+        value.toLocaleLowerCase().includes(normalizedLibraryQuery),
+      ),
+    [normalizedLibraryQuery],
+  );
+
+  /** One comparator for every sortable list, so "Duration" cannot be silently
+      ignored by whichever list forgot to grow a branch for it. */
+  const compareTracks = useCallback(
+    (a: Track, b: Track) => {
+      switch (librarySort) {
+        case "title":
+          return a.title.localeCompare(b.title);
+        case "artist":
+          return a.artist.localeCompare(b.artist);
+        case "duration":
+          return b.duration - a.duration;
+        default:
+          return 0; // "recent" keeps the order the store already returns
+      }
+    },
+    [librarySort],
+  );
+
+  const visibleFavorites = useMemo(() => {
+    const filtered = (favorites ?? []).filter((track) =>
+      matchesQuery([track.title, track.artist, track.album ?? ""]),
+    );
+    return librarySort === "recent"
+      ? filtered
+      : [...filtered].sort(compareTracks);
+  }, [favorites, librarySort, compareTracks, matchesQuery]);
+  const visibleHistory = useMemo(() => {
+    const filtered = historyRows.filter(({ track }) =>
+      matchesQuery([track.title, track.artist, track.album ?? ""]),
+    );
+    return librarySort === "recent"
+      ? filtered
+      : [...filtered].sort((a, b) => compareTracks(a.track, b.track));
+  }, [historyRows, librarySort, compareTracks, matchesQuery]);
+  const visiblePlaylists = useMemo(() => {
+    const filtered = (playlists ?? []).filter((playlist) =>
+      matchesQuery([playlist.name]),
+    );
+    if (librarySort === "title")
+      return [...filtered].sort((a, b) => a.name.localeCompare(b.name));
+    return [...filtered].sort((a, b) => b.createdAt - a.createdAt);
+  }, [playlists, librarySort, matchesQuery]);
+  const hasLibraryFilter = normalizedLibraryQuery.length > 0;
+
+  /* ---------------- the derived collections the new sections show ----------------
+     All four are computed from the three IndexedDB reads the page already
+     performs. No request, no new store, no estimate. */
+
+  /**
+   * "All Songs": favourites ∪ play history, deduped by track id, each row
+   * carrying the two columns the track itself cannot always supply.
+   *
+   * Favourites are listed first because `getFavorites` returns them
+   * newest-inserted-first and a deliberate save is a stronger claim on the top
+   * of the list than a play. "Added" comes from the play tick, which only the
+   * history store records — a favourited track that was never played has no
+   * recorded date, so its row says "—" rather than inventing one.
+   */
+  const songRows = useMemo<LibrarySongRow[]>(() => {
+    const tickById = new Map<string, number | null>();
+    for (const entry of historyRows) {
+      if (!tickById.has(entry.track.id)) tickById.set(entry.track.id, entry.at);
+    }
+    const seen = new Set<string>();
+    const rows: LibrarySongRow[] = [];
+    for (const track of favorites ?? []) {
+      if (seen.has(track.id)) continue;
+      seen.add(track.id);
+      rows.push({
+        track,
+        album: track.album ?? null,
+        added: formatRelativeTime(tickById.get(track.id) ?? null),
+      });
+    }
+    for (const entry of historyRows) {
+      if (seen.has(entry.track.id)) continue;
+      seen.add(entry.track.id);
+      rows.push({
+        track: entry.track,
+        album: entry.track.album ?? null,
+        added: formatRelativeTime(entry.at),
+      });
+    }
+    return rows;
+  }, [favorites, historyRows]);
+
+  const visibleSongRows = useMemo(() => {
+    const filtered = songRows.filter(({ track, album }) =>
+      matchesQuery([track.title, track.artist, album ?? ""]),
+    );
+    return librarySort === "recent"
+      ? filtered
+      : [...filtered].sort((a, b) => compareTracks(a.track, b.track));
+  }, [songRows, matchesQuery, librarySort, compareTracks]);
+
+  /** Albums and artists GROUPED out of that same pool (`Track.album` is
+   *  optional, so an album only exists here when a saved or played track names
+   *  it — which is why the section can legitimately be empty). */
+  const albums = useMemo(
+    () => groupByAlbum(songRows.map((row) => row.track)),
+    [songRows],
+  );
+  const artists = useMemo(
+    () => groupByArtist(songRows.map((row) => row.track)),
+    [songRows],
+  );
+
+  const visibleAlbums = useMemo(
+    () => albums.filter((album) => matchesQuery([album.name, album.artist])),
+    [albums, matchesQuery],
+  );
+  const visibleArtists = useMemo(
+    () => artists.filter((artist) => matchesQuery([artist.name])),
+    [artists, matchesQuery],
+  );
+
+  /** One real cover per tile, taken from the collection the tile counts. */
+  const tileStats = useMemo(
+    () => ({
+      liked: favorites?.length ?? 0,
+      playlists: playlists?.length ?? 0,
+      history: historyRows.length,
+      albums: albums.length,
+      art: {
+        liked: favorites?.[0]?.artwork,
+        playlists: playlists?.[0]?.tracks[0]?.artwork,
+        history: historyRows[0]?.track.artwork,
+        albums: albums[0]?.sample.artwork,
+      },
+    }),
+    [albums, favorites, historyRows, playlists],
+  );
+
+  /** Play a grouped collection: an album's or an artist's own saved tracks. */
+  const playGroup = useCallback((group: LibraryGroup) => {
+    if (group.tracks.length === 0) return;
+    requestPlayQueue(group.tracks, 0);
+  }, []);
+
+  /**
+   * Tapping a playlist card in the overview opens it where its rows are actually
+   * rendered — the Playlists section. Without this the card would flip to
+   * `aria-expanded="true"` in a view that has no panel to show, which is a
+   * control that lies about what happened.
+   */
+  const openPlaylist = useCallback(
+    (id: string) => {
+      if (expandedId !== id) handleExpand(id);
+      handleScopeChange("playlists");
+    },
+    [expandedId, handleExpand, handleScopeChange],
+  );
+
+  /** The tiles are a subset of the chips, so one handler serves both. */
+  const handleScopeFromTile = useCallback(
+    (key: LibraryTileScope) => {
+      handleScopeChange(key);
+    },
+    [handleScopeChange],
+  );
+
+  /**
+   * "+ New playlist", hoisted because the overview's playlist shelf and the
+   * Playlists section both show it. Same button, same mutation latch, same
+   * one-shot `.sonic-fab-pop` celebration — not two copies that could diverge.
+   */
+  const createPlaylistButton = (
+    <button
+      type="button"
+      onClick={handleCreatePlaylist}
+      disabled={mutating}
+      aria-busy={mutating}
+      key={celebrate ? "pop" : "still"}
+      className={cn(
+        "h-11 shrink-0 rounded-lg bg-accent px-4 text-xs font-semibold text-on-accent transition-colors",
+        "hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
+        celebrate && "sonic-fab-pop",
+      )}
+    >
+      + New playlist
+    </button>
+  );
+
+  /**
+   * A failed read inside the overview. Each store keeps its own message and its
+   * own retry (WS6: one section failing must not blank the page), and the rest
+   * of the band still renders from whatever did load.
+   */
+  const sectionNotices = (
+    [
+      ["favorites", errors.favorites, loadFavorites, "saved songs"],
+      ["playlists", errors.playlists, loadPlaylists, "playlists"],
+      ["history", errors.history, loadHistory, "play history"],
+    ] as const
+  )
+    .filter(([, failed]) => failed)
+    .map(([store, , reload, label]) => (
+      <div
+        key={store}
+        className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2"
+      >
+        <AlertIcon />
+        <p className="min-w-0 flex-1 text-xs text-muted">
+          Couldn’t load your {label}. Everything else on this page is still
+          yours.
+        </p>
+        <button
+          type="button"
+          onClick={() => void reload()}
+          className="h-11 shrink-0 rounded-lg border border-border px-3 text-xs font-semibold text-text transition-colors hover:bg-surface-2 active:scale-[0.97]"
+        >
+          Try again
+        </button>
+      </div>
+    ));
 
   return (
     <section className="mx-auto max-w-5xl">
-      {/* Route hero (Phase 7, Workstream B): animated stat band + the empty-
-          library call to action, replacing the plain heading block. It performs
-          the same IndexedDB reads this page already makes for its badges and
-          tabs, so it introduces no new data path or subscription surface. */}
-      <LibraryRouteHero />
-
-      {/* Milestone chips (§ Phase 5). Derived from the same IndexedDB data the
-          tabs below read, so they can never disagree with the lists on screen,
-          and they need no storage of their own. */}
-      <LibraryBadges />
-
-      {/* Tab bar — active tab underline in accent-2, horizontal-scroll on tiny widths.
-
-          The underline is a SHARED ELEMENT (`layoutId`), not a per-button
-          `border-b-2`: with a border on each tab the line vanishes from one
-          label and reappears under the next, which reads as two unrelated
-          highlights. One node that framer measures at the new tab and morphs to
-          makes the bar read as a single control with a current position. The
-          morph is transform-only, and reduced-motion users get the root
-          MotionConfig's instant jump. */}
-      <nav
-        aria-label="Library sections"
-        className="mt-4 flex gap-1 overflow-x-auto border-b border-border"
-      >
-        {TABS.map((t) => {
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => handleTabChange(t.id)}
-              aria-current={active ? "page" : undefined}
-              className={cn(
-                "relative h-11 shrink-0 px-4 text-sm font-medium transition-colors duration-[var(--dur-micro)]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-2",
-                {
-                  "text-text": active,
-                  "text-muted hover:text-text": !active,
-                },
-              )}
+      {/* ---------- header: identity, promise, and the field that filters this page ----------
+          The reference puts the in-library search in the headline row rather than
+          in a bar above each list, so one field serves every section — and it is
+          the same `libraryQuery` the lists already filter on, not a second one. */}
+      <header className="z-in flex flex-wrap items-start gap-x-6 gap-y-4">
+        <div className="flex min-w-0 flex-1 items-center gap-4">
+          {/* Brand tile. Decorative: the h1 names the page, so the mark carries
+              no label and no role. */}
+          <span
+            aria-hidden
+            className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl border border-accent/35 bg-surface/80"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="h-7 w-7 text-accent"
+              fill="currentColor"
+              aria-hidden
             >
-              {t.label}
-              {active && (
-                <motion.span
-                  aria-hidden
-                  layoutId="library-tab-underline"
-                  className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-accent-2"
-                  transition={{ duration: DUR.standard, ease: EASE.out }}
-                />
-              )}
-            </button>
-          );
-        })}
-      </nav>
+              <path d="M3 10.5h2.2v3H3zM7 7.5h2.2v9H7zM11 4.5h2.2v15H11zM15 8h2.2v8H15zM19 11h2v2h-2z" />
+            </svg>
+          </span>
+          <div className="min-w-0">
+            <h1 className="sonic-type-display sonic-hero-title font-bold tracking-tight text-text">
+              My Library
+            </h1>
+            <p className="sonic-type-lead mt-1 text-muted">
+              Your personal music collection, all in one place.
+            </p>
+          </div>
+        </div>
 
-      <div className="mt-6">
+        <form
+          role="search"
+          aria-label="Search your library"
+          onSubmit={(e) => e.preventDefault()}
+          className="relative flex h-12 w-full max-w-md shrink-0 items-center rounded-full border border-border bg-surface/90 pl-4 pr-2 transition-colors duration-[var(--dur-standard)] focus-within:border-accent sm:w-72"
+        >
+          <SearchIcon className="h-4 w-4 shrink-0 text-muted" aria-hidden />
+          <input
+            type="search"
+            value={libraryQuery}
+            onChange={(event) => setLibraryQuery(event.target.value)}
+            placeholder="Search in your library…"
+            aria-label="Search your library"
+            className={cn(
+              "h-full min-w-0 flex-1 bg-transparent px-2.5 text-sm text-text placeholder:text-muted",
+              "focus:outline-none [&::-webkit-search-cancel-button]:hidden",
+            )}
+          />
+          {hasLibraryFilter && (
+            <button
+              type="button"
+              onClick={() => setLibraryQuery("")}
+              aria-label="Clear library search"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-text active:scale-[0.97]"
+            >
+              <XIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </form>
+      </header>
+
+      {/* ---------- section chips ----------
+          Six views over the THREE stores this page reads. Albums and artists are
+          grouped from saved + played tracks, so when nothing carries an album
+          string the chip is genuinely disabled with that reason rather than a
+          button that opens a blank panel. */}
+      <ChipRow group="library-scope">
+        <div
+          className="z-in sonic-edge-fade mt-5 flex items-center gap-2 snap-x snap-proximity overflow-x-auto pb-1"
+          role="group"
+          aria-label="Library sections"
+        >
+          <Chip
+            label="All"
+            active={scope === "all"}
+            onClick={() => handleScopeChange("all")}
+          />
+          <Chip
+            label="Playlists"
+            active={scope === "playlists"}
+            onClick={() => handleScopeChange("playlists")}
+            unavailable={
+              (playlists?.length ?? 0) > 0 || playlists === null
+                ? undefined
+                : "No playlists yet — create one below"
+            }
+          />
+          <Chip
+            label="Albums"
+            active={scope === "albums"}
+            onClick={() => handleScopeChange("albums")}
+            unavailable={
+              albums.length > 0 || favorites === null || history === null
+                ? undefined
+                : "No saved or played track carries an album yet"
+            }
+          />
+          <Chip
+            label="Artists"
+            active={scope === "artists"}
+            onClick={() => handleScopeChange("artists")}
+            unavailable={
+              artists.length > 0 || favorites === null || history === null
+                ? undefined
+                : "Nothing to group into artists yet"
+            }
+          />
+          <Chip
+            label="Liked Songs"
+            active={scope === "liked"}
+            onClick={() => handleScopeChange("liked")}
+            unavailable={
+              (favorites?.length ?? 0) > 0 || favorites === null
+                ? undefined
+                : "Nothing favorited yet — heart a song in search"
+            }
+          />
+          <Chip
+            label="History"
+            active={scope === "history"}
+            onClick={() => handleScopeChange("history")}
+            unavailable={
+              historyRows.length > 0 || history === null
+                ? undefined
+                : "Nothing played yet"
+            }
+          />
+        </div>
+      </ChipRow>
+
+      <div className="z-in mt-6">
+        {/* ---------- All: the tile band, the two shelves, and every song ---------- */}
+        {scope === "all" && (
+          <div className="flex flex-col gap-6">
+            {sectionNotices}
+            {showFavSkeleton || showPlaylistSkeleton || showHistorySkeleton ? (
+              <div
+                className="flex flex-col gap-4"
+                aria-busy="true"
+                aria-label="Loading your library"
+              >
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  {Array.from({ length: 4 }, (_, i) => (
+                    <SkeletonBlock key={i} className="h-28 rounded-2xl" />
+                  ))}
+                </div>
+                <ListSkeleton />
+              </div>
+            ) : (
+              <>
+                <LibraryTiles
+                  stats={tileStats}
+                  canHover={canHover}
+                  onPick={handleScopeFromTile}
+                />
+                <LibraryShelves
+                  playlists={visiblePlaylists}
+                  historyTracks={visibleHistory.map((entry) => entry.track)}
+                  canHover={canHover}
+                  expandedId={expandedId}
+                  onTogglePlaylist={openPlaylist}
+                  onPlayHistory={(index) =>
+                    requestPlayQueue(
+                      visibleHistory.map((entry) => entry.track),
+                      index,
+                    )
+                  }
+                  onSeeAll={handleScopeChange}
+                  createSlot={createPlaylistButton}
+                />
+                {songRows.length > 0 ? (
+                  <LibrarySongsTable
+                    rows={visibleSongRows}
+                    totalCount={songRows.length}
+                    query={libraryQuery}
+                    sort={librarySort}
+                    onSort={setLibrarySort}
+                    view={songsView}
+                    onView={setSongsView}
+                    canHover={canHover}
+                    onPlay={(track, index) =>
+                      requestPlayQueue(
+                        visibleSongRows.map((row) => row.track),
+                        index,
+                      )
+                    }
+                    onFavoriteToggled={() => void loadFavorites()}
+                  />
+                ) : (
+                  <EmptyState
+                    headingLevel={2}
+                    icon={<Heart />}
+                    title="Your library is empty"
+                    description="Search for a song, then heart it or play it — either one lands here."
+                    action={
+                      <Link
+                        href="/search"
+                        className="inline-flex h-11 items-center rounded-lg bg-accent px-6 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2"
+                      >
+                        Find songs
+                      </Link>
+                    }
+                  />
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Sort, but only for the sections whose rows it actually reorders. The
+            overview carries its own sort inside the All Songs toolbar, so the
+            control appears exactly once. Albums and artists are GROUPED, and
+            their order is "most of your songs first" — a sort select there would
+            be a control that changes nothing, so those two views state their
+            real order in words instead. */}
+        {scope !== "all" && scope !== "playlists" && (
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            {scope === "liked" || scope === "history" ? (
+              <label className="flex shrink-0 items-center gap-2 text-xs font-medium text-muted">
+                <span>Sort</span>
+                <select
+                  value={librarySort}
+                  onChange={(event) =>
+                    setLibrarySort(event.target.value as LibrarySort)
+                  }
+                  aria-label="Sort library items"
+                  className="h-11 rounded-xl border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2"
+                >
+                  <option value="recent">Recently added</option>
+                  <option value="title">Title A–Z</option>
+                  <option value="artist">Artist A–Z</option>
+                  <option value="duration">Duration</option>
+                </select>
+              </label>
+            ) : (
+              <p className="text-xs text-muted">
+                Ordered by how many of your songs each one has.
+              </p>
+            )}
+            {hasLibraryFilter && (
+              <span className="text-xs text-muted">
+                Matching “{libraryQuery.trim()}”
+              </span>
+            )}
+          </div>
+        )}
+
         {/* ---------- Favorites ---------- */}
-        {tab === "favorites" &&
+        {scope === "liked" &&
           (errors.favorites ? (
             <SectionErrorState onRetry={() => void loadFavorites()} />
           ) : showFavSkeleton ? (
@@ -1024,14 +1170,18 @@ export default function LibraryPage() {
                 </Link>
               }
             />
+          ) : visibleFavorites.length === 0 && hasLibraryFilter ? (
+            <p className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted">
+              No saved tracks match “{libraryQuery.trim()}”.
+            </p>
           ) : (
             <ul className="flex flex-col gap-1" aria-label="Favorite tracks">
-              {(favorites ?? []).map((track, index) => (
+              {visibleFavorites.map((track, index) => (
                 <li key={track.id}>
                   <ActionRow
                     track={track}
                     index={index}
-                    onPlay={(t, i) => requestPlayQueue(favorites ?? [], i)}
+                    onPlay={(t, i) => requestPlayQueue(visibleFavorites, i)}
                     actionLabel={`Remove ${track.title} from favorites`}
                     icon="heart"
                     onAction={handleToggleFavorite}
@@ -1042,30 +1192,16 @@ export default function LibraryPage() {
           ))}
 
         {/* ---------- Playlists ---------- */}
-        {tab === "playlists" &&
+        {scope === "playlists" &&
           (errors.playlists ? (
             <SectionErrorState onRetry={() => void loadPlaylists()} />
           ) : showPlaylistSkeleton ? (
             <ListSkeleton />
           ) : playlists !== null ? (
             <div className="space-y-3">
-              <button
-                type="button"
-                onClick={handleCreatePlaylist}
-                disabled={mutating}
-                aria-busy={mutating}
-                // §3.4 one-shot celebration (Phase 7): re-keying on
-                // `celebrate` replays .sonic-fab-pop on the button that CREATED
-                // a playlist, so the action itself acknowledges the success
-                // (the toast confirms it; the pop makes the button feel it).
-                key={celebrate ? "pop" : "still"}
-                className={cn(
-                  "h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent",
-                  celebrate && "sonic-fab-pop"
-                )}
-              >
-                + New playlist
-              </button>
+              {/* The overview's shelf shows the SAME element (hoisted above), so
+                  the create action, its latch and its celebration live once. */}
+              {createPlaylistButton}
 
               {playlists.length === 0 ? (
                 <EmptyState
@@ -1088,225 +1224,259 @@ export default function LibraryPage() {
                    playlists; the expanded playlist's panel renders full-width
                    beneath the grid so long track lists keep the rows' width. */
                 <>
-                  {playlists.some((p) => p.id !== expandedId) && (
-                    <div
-                      className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3"
-                      // A grid of cards is a list: role="list" makes the
-                      // accessible name meaningful and gives the items a grouping
-                      // (a plain <div> with aria-label exposes neither).
-                      role="list"
-                      aria-label="Playlists"
-                    >
-                      {playlists.map((playlist, index) => {
-                        if (playlist.id === expandedId) return null;
-                        return (
-                          <PlaylistCard
-                            key={playlist.id}
-                            playlist={playlist}
-                            open={false}
-                            index={index}
-                            onToggle={() => handleExpand(playlist.id)}
-                            canHover={canHover}
-                          />
-                        );
-                      })}
-                    </div>
+                  {visiblePlaylists.length === 0 && hasLibraryFilter ? (
+                    <p className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted">
+                      No playlists match “{libraryQuery.trim()}”.
+                    </p>
+                  ) : (
+                    visiblePlaylists.some((p) => p.id !== expandedId) && (
+                      <div
+                        className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3"
+                        // A grid of cards is a list: role="list" makes the
+                        // accessible name meaningful and gives the items a grouping
+                        // (a plain <div> with aria-label exposes neither).
+                        role="list"
+                        aria-label="Playlists"
+                      >
+                        {visiblePlaylists.map((playlist, index) => {
+                          if (playlist.id === expandedId) return null;
+                          return (
+                            <PlaylistCard
+                              key={playlist.id}
+                              playlist={playlist}
+                              open={false}
+                              index={index}
+                              onToggle={() => handleExpand(playlist.id)}
+                              canHover={canHover}
+                            />
+                          );
+                        })}
+                      </div>
+                    )
                   )}
                 </>
               )}
 
               {/* Expanded playlist panel (unchanged behavior/styling aside from
                   the header row it replaces) — rendered outside the grid. */}
-              {playlists.map((playlist) => {
+              {visiblePlaylists.map((playlist) => {
                 if (playlist.id !== expandedId) return null;
                 const open = true;
                 return (
-                    <div
-                      key={playlist.id}
-                      className="overflow-hidden rounded-xl border border-border bg-surface"
-                    >
-                      {/* Expanded header: name + collapse affordance. The old ▸
+                  <div
+                    key={playlist.id}
+                    className="overflow-hidden rounded-xl border border-border bg-surface"
+                  >
+                    {/* Expanded header: name + collapse affordance. The old ▸
                           glyph rotated on open, which is lost here in favor of a
                           labeled "Collapse" button (clearer for a11y; rotation
                           was decorative only). Buttons stop propagation. */}
-                      <div className="flex w-full items-center gap-3 px-4 py-3">
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-semibold text-text" title={playlist.name}>
-                            {playlist.name}
-                          </span>
-                          <span className="block text-xs text-muted">
-                            {playlist.tracks.length} track{playlist.tracks.length === 1 ? "" : "s"}
-                          </span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleExpand(playlist.id)}
-                          aria-expanded="true"
-                          aria-label={`Collapse playlist ${playlist.name}`}
-                          className="h-11 shrink-0 rounded-lg border border-border px-3 text-xs font-semibold text-muted transition-colors hover:text-text active:scale-[0.97]"
+                    <div className="flex w-full items-center gap-3 px-4 py-3">
+                      <span className="min-w-0 flex-1">
+                        <span
+                          className="block truncate text-sm font-semibold text-text"
+                          title={playlist.name}
                         >
-                          Collapse
-                        </button>
-                      </div>
+                          {playlist.name}
+                        </span>
+                        <span className="block text-xs text-muted">
+                          {playlist.tracks.length} track
+                          {playlist.tracks.length === 1 ? "" : "s"}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleExpand(playlist.id)}
+                        aria-expanded="true"
+                        aria-label={`Collapse playlist ${playlist.name}`}
+                        className="h-11 shrink-0 rounded-lg border border-border px-3 text-xs font-semibold text-muted transition-colors hover:text-text active:scale-[0.97]"
+                      >
+                        Collapse
+                      </button>
+                    </div>
 
-                      {open && (
-                        <div className="border-t border-border px-4 py-3">
-                          {/* Per-playlist actions — separate buttons so they don't toggle expansion.
+                    {open && (
+                      <div className="border-t border-border px-4 py-3">
+                        {/* Per-playlist actions — separate buttons so they don't toggle expansion.
                               Rename/Delete share the page's mutation latch, so a double-click can
                               never open two dialogs (and therefore never double-write). */}
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              onClick={() => requestPlayQueue(playlist.tracks, 0)}
-                              disabled={playlist.tracks.length === 0}
-                              aria-label={`Play ${playlist.name}`}
-                              className="inline-flex h-11 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent"
-                            >
-                              <Play className="h-3.5 w-3.5" aria-hidden />
-                              Play
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRenamePlaylist(playlist)}
-                              disabled={mutating}
-                              className="h-11 rounded-lg border border-border px-3 text-xs font-semibold text-text transition-colors hover:bg-surface-2 disabled:opacity-40 disabled:hover:bg-transparent"
-                            >
-                              Rename
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeletePlaylist(playlist)}
-                              disabled={mutating}
-                              className="h-11 rounded-lg border border-border px-3 text-xs font-semibold text-danger transition-colors hover:bg-surface-2 disabled:opacity-40 disabled:hover:bg-transparent"
-                            >
-                              Delete
-                            </button>
-                          </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => requestPlayQueue(playlist.tracks, 0)}
+                            disabled={playlist.tracks.length === 0}
+                            aria-label={`Play ${playlist.name}`}
+                            className="inline-flex h-11 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-2 active:scale-[0.98] disabled:opacity-40 disabled:hover:bg-accent"
+                          >
+                            <Play className="h-3.5 w-3.5" aria-hidden />
+                            Play
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRenamePlaylist(playlist)}
+                            disabled={mutating}
+                            className="h-11 rounded-lg border border-border px-3 text-xs font-semibold text-text transition-colors hover:bg-surface-2 disabled:opacity-40 disabled:hover:bg-transparent"
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePlaylist(playlist)}
+                            disabled={mutating}
+                            className="h-11 rounded-lg border border-border px-3 text-xs font-semibold text-danger transition-colors hover:bg-surface-2 disabled:opacity-40 disabled:hover:bg-transparent"
+                          >
+                            Delete
+                          </button>
+                        </div>
 
-                          {/* "Add song" mini-flow */}
-                          <form onSubmit={handleAddSearch} className="mt-4">
-                            <label
-                              htmlFor={`add-${playlist.id}`}
-                              className="text-xs font-medium text-muted"
+                        {/* "Add song" mini-flow */}
+                        <form onSubmit={handleAddSearch} className="mt-4">
+                          <label
+                            htmlFor={`add-${playlist.id}`}
+                            className="text-xs font-medium text-muted"
+                          >
+                            Add a song from search
+                          </label>
+                          <div className="mt-1 flex gap-2">
+                            <input
+                              id={`add-${playlist.id}`}
+                              type="search"
+                              autoComplete="off"
+                              placeholder="Search a song…"
+                              value={addQuery}
+                              onChange={(e) => setAddQuery(e.target.value)}
+                              className="h-11 min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 text-sm text-text placeholder:text-muted focus:border-accent focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={
+                                !addQuery.trim() || addStatus === "loading"
+                              }
+                              aria-label="Search songs to add"
+                              className="h-11 w-11 shrink-0 rounded-lg border border-border text-sm font-semibold text-text transition-colors hover:bg-surface-2 disabled:opacity-40 sm:w-auto sm:px-4"
                             >
-                              Add a song from search
-                            </label>
-                            <div className="mt-1 flex gap-2">
-                              <input
-                                id={`add-${playlist.id}`}
-                                type="search"
-                                autoComplete="off"
-                                placeholder="Search a song…"
-                                value={addQuery}
-                                onChange={(e) => setAddQuery(e.target.value)}
-                                className="h-11 min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 text-sm text-text placeholder:text-muted focus:border-accent focus:outline-none"
-                              />
-                              <button
-                                type="submit"
-                                disabled={!addQuery.trim() || addStatus === "loading"}
-                                aria-label="Search songs to add"
-                                className="h-11 w-11 shrink-0 rounded-lg border border-border text-sm font-semibold text-text transition-colors hover:bg-surface-2 disabled:opacity-40 sm:w-auto sm:px-4"
-                              >
-                                {/* Narrow screens keep the 44px square and show the
+                              {/* Narrow screens keep the 44px square and show the
                                     in-flight/undo state as a glyph; wide screens carry
                                     the word. Never a spinner-only dead end. */}
-                                <span className="sm:hidden" aria-hidden>
-                                  {addStatus === "loading" ? "…" : "⌕"}
-                                </span>
-                                <span className="hidden sm:inline">
-                                  {addStatus === "loading" ? "Searching…" : "Search"}
-                                </span>
-                              </button>
-                            </div>
-                          </form>
+                              <span className="sm:hidden" aria-hidden>
+                                {addStatus === "loading" ? "…" : "⌕"}
+                              </span>
+                              <span className="hidden sm:inline">
+                                {addStatus === "loading"
+                                  ? "Searching…"
+                                  : "Search"}
+                              </span>
+                            </button>
+                          </div>
+                        </form>
 
-                          {/* Add-search failure: an error is a distinct, actionable
+                        {/* Add-search failure: an error is a distinct, actionable
                               state, so it gets a real retry path — the failed query
                               stays in the field, so one tap retries exactly it. */}
-                          {addStatus === "error" && (
-                            <div className="mt-2 flex items-center gap-2">
-                              <p className="min-w-0 flex-1 text-xs text-danger">{addError}</p>
-                              <button
-                                type="button"
-                                onClick={() => void runAddSearch()}
-                                disabled={!addQuery.trim()}
-                                className="h-11 shrink-0 rounded-lg border border-border px-3 text-xs font-semibold text-text transition-colors hover:bg-surface-2 disabled:opacity-40"
-                              >
-                                Retry
-                              </button>
-                            </div>
-                          )}
+                        {addStatus === "error" && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <p className="min-w-0 flex-1 text-xs text-danger">
+                              {addError}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => void runAddSearch()}
+                              disabled={!addQuery.trim()}
+                              className="h-11 shrink-0 rounded-lg border border-border px-3 text-xs font-semibold text-text transition-colors hover:bg-surface-2 disabled:opacity-40"
+                            >
+                              Retry
+                            </button>
+                          </div>
+                        )}
 
-                          {/* Zero-result add-search: without this, a search that
+                        {/* Zero-result add-search: without this, a search that
                               finds nothing would render as an untouched form (no
                               loading/error/results), leaving the user guessing. */}
-                          {addTouched &&
-                            addStatus === "idle" &&
-                            addResults.length === 0 &&
-                            addQuery.trim() !== "" && (
-                              <p className="mt-2 text-xs text-muted">
-                                No songs found for that search.
-                              </p>
-                            )}
-
-                          {addStatus !== "loading" && addResults.length > 0 && (
-                            <ul className="mt-3 flex flex-col gap-1" aria-label="Search results to add">
-                              {addResults.map((track) => (
-                                <li key={track.id}>
-                                  <div className="group flex min-h-12 items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-surface-2">
-                                    <Artwork track={track} size="w-10 h-10" />
-                                    <div className="min-w-0 flex-1">
-                                      <p className="truncate text-sm font-medium text-text" title={track.title}>
-                                        {track.title}
-                                      </p>
-                                      <p className="truncate text-xs text-muted" title={track.artist}>
-                                        {track.artist}
-                                      </p>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAddToPlaylist(playlist.id, track)}
-                                      className="h-11 shrink-0 rounded-lg bg-accent px-4 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-2"
-                                    >
-                                      Add
-                                    </button>
-                                  </div>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-
-                          {/* Playlist's tracks (empty vs populated) */}
-                          {playlist.tracks.length === 0 ? (
-                            <p className="mt-3 rounded-lg border border-dashed border-border px-3 py-6 text-center text-sm text-muted">
-                              This playlist is empty. Add a song above.
+                        {addTouched &&
+                          addStatus === "idle" &&
+                          addResults.length === 0 &&
+                          addQuery.trim() !== "" && (
+                            <p className="mt-2 text-xs text-muted">
+                              No songs found for that search.
                             </p>
-                          ) : (
-                            <ul className="mt-3 flex flex-col gap-1" aria-label={`Tracks in ${playlist.name}`}>
-                              {playlist.tracks.map((track, index) => (
-                                <li key={track.id}>
-                                  <ActionRow
-                                    track={track}
-                                    index={index}
-                                    onPlay={(t, i) => requestPlayQueue(playlist.tracks, i)}
-                                    actionLabel={`Remove ${track.title} from playlist`}
-                                    icon="remove"
-                                    onAction={() => handleRemoveFromPlaylist(playlist.id, track)}
-                                  />
-                                </li>
-                              ))}
-                            </ul>
                           )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+
+                        {addStatus !== "loading" && addResults.length > 0 && (
+                          <ul
+                            className="mt-3 flex flex-col gap-1"
+                            aria-label="Search results to add"
+                          >
+                            {addResults.map((track) => (
+                              <li key={track.id}>
+                                <div className="group flex min-h-12 items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-surface-2">
+                                  <Artwork track={track} size="w-10 h-10" />
+                                  <div className="min-w-0 flex-1">
+                                    <p
+                                      className="truncate text-sm font-medium text-text"
+                                      title={track.title}
+                                    >
+                                      {track.title}
+                                    </p>
+                                    <p
+                                      className="truncate text-xs text-muted"
+                                      title={track.artist}
+                                    >
+                                      {track.artist}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddToPlaylist(playlist.id, track)
+                                    }
+                                    className="h-11 shrink-0 rounded-lg bg-accent px-4 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-2"
+                                  >
+                                    Add
+                                  </button>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+
+                        {/* Playlist's tracks (empty vs populated) */}
+                        {playlist.tracks.length === 0 ? (
+                          <p className="mt-3 rounded-lg border border-dashed border-border px-3 py-6 text-center text-sm text-muted">
+                            This playlist is empty. Add a song above.
+                          </p>
+                        ) : (
+                          <ul
+                            className="mt-3 flex flex-col gap-1"
+                            aria-label={`Tracks in ${playlist.name}`}
+                          >
+                            {playlist.tracks.map((track, index) => (
+                              <li key={track.id}>
+                                <ActionRow
+                                  track={track}
+                                  index={index}
+                                  onPlay={(t, i) =>
+                                    requestPlayQueue(playlist.tracks, i)
+                                  }
+                                  actionLabel={`Remove ${track.title} from playlist`}
+                                  icon="remove"
+                                  onAction={() =>
+                                    handleRemoveFromPlaylist(playlist.id, track)
+                                  }
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ) : null)}
 
         {/* ---------- History ---------- */}
-        {tab === "history" &&
+        {scope === "history" &&
           (errors.history ? (
             <SectionErrorState onRetry={() => void loadHistory()} />
           ) : showHistorySkeleton ? (
@@ -1326,29 +1496,91 @@ export default function LibraryPage() {
                 </Link>
               }
             />
+          ) : // Rows are rendered locally from the memoized track list + label
+          // memo (F9 residual) instead of through TrackList's plain
+          // onPlay(track, index) contract, which has no slot for a per-row
+          // caption. The markup mirrors TrackList/TrackRow so the History tab
+          // stays visually identical to Search.
+          visibleHistory.length === 0 && hasLibraryFilter ? (
+            <p className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted">
+              No listening history matches “{libraryQuery.trim()}”.
+            </p>
           ) : (
-            // Rows are rendered locally from the memoized track list + label
-            // memo (F9 residual) instead of through TrackList's plain
-            // onPlay(track, index) contract, which has no slot for a per-row
-            // caption. The markup mirrors TrackList/TrackRow so the History tab
-            // stays visually identical to Search.
             <ul className="flex flex-col gap-1" aria-label="Play history">
-              {historyTracks.map((track, index) => (
-                <li key={`${track.id}-${index}`}>
-                  <TrackRow
-                    track={track}
-                    index={index}
-                    meta={historyMetas[index] ?? null}
-                    // Phase 8 continuity: the first history row re-claims the
-                    // layoutId the Home "Recently played" shelf's first card
-                    // claimed, so "Show all" morphs that artwork instead of
-                    // cross-fading. Only row 0 — a duplicate layoutId throws.
-                    layoutId={index === 0 ? `shelf-history-${track.id}` : undefined}
-                    onPlay={(t, i) => requestPlayQueue(historyTracks, i)}
-                  />
-                </li>
-              ))}
+              {visibleHistory.map(({ track, at }, index) => {
+                const originalIndex = historyRows.findIndex(
+                  (entry) => entry.track.id === track.id,
+                );
+                const meta = formatRelativeTime(at);
+                return (
+                  <li key={`${track.id}-${index}`}>
+                    <TrackRow
+                      track={track}
+                      index={index}
+                      meta={meta ?? historyMetas[originalIndex] ?? null}
+                      // Keep shared-element continuity only when the shelf and
+                      // full list retain their natural recent-first ordering.
+                      layoutId={
+                        index === 0 &&
+                        librarySort === "recent" &&
+                        !hasLibraryFilter
+                          ? `shelf-history-${track.id}`
+                          : undefined
+                      }
+                      onPlay={(t, i) =>
+                        requestPlayQueue(
+                          visibleHistory.map((entry) => entry.track),
+                          i,
+                        )
+                      }
+                    />
+                  </li>
+                );
+              })}
             </ul>
+          ))}
+        {/* ---------- Albums / Artists: grouped, not stored ---------- */}
+        {(scope === "albums" || scope === "artists") &&
+          (favorites === null || history === null || playlists === null ? (
+            <ListSkeleton />
+          ) : (
+            <LibraryGroups
+              title={
+                scope === "albums"
+                  ? "Albums in your library"
+                  : "Artists in your library"
+              }
+              canHover={canHover}
+              groups={
+                (scope === "albums"
+                  ? visibleAlbums.map((album): LibraryGroup => ({
+                      key: `${album.artist}::${album.name}`,
+                      name: album.name,
+                      subtitle: album.artist,
+                      meta: `${album.tracks.length} song${album.tracks.length === 1 ? "" : "s"}`,
+                      art: album.sample,
+                      tracks: album.tracks,
+                    }))
+                  : visibleArtists.map((artist): LibraryGroup => ({
+                      key: artist.name,
+                      name: artist.name,
+                      subtitle: "In your library",
+                      meta: `${artist.tracks.length} song${artist.tracks.length === 1 ? "" : "s"}`,
+                      art: artist.sample,
+                      tracks: artist.tracks,
+                    }))) as LibraryGroup[]
+              }
+              onPlay={playGroup}
+              emptyNote={
+                scope === "albums"
+                  ? hasLibraryFilter
+                    ? `No album in your library matches “${libraryQuery.trim()}”.`
+                    : "No saved or played track carries an album string, so there are no albums to group yet."
+                  : hasLibraryFilter
+                    ? `No artist in your library matches “${libraryQuery.trim()}”.`
+                    : "Nothing to group into artists yet — save or play a song first."
+              }
+            />
           ))}
       </div>
 

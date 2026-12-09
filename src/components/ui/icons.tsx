@@ -381,3 +381,33 @@ export function Trophy(props: IconProps) {
     </Svg>
   );
 }
+
+/** TrendingUp — the rising arrow used by the search page's suggestion rows.
+ *  Same 24px grid and 1.8 stroke as the rest of the set. */
+export function TrendingUp(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3.5 17 9.5 11l4 4 7-7" />
+      <path d="M15 8h5.5v5.5" />
+    </Svg>
+  );
+}
+
+/** Theme-mode glyphs for the Settings appearance cards. Same 24px grid, same
+ *  1.8 stroke — the set's one language, so a moon next to a Waveform matches. */
+export function Moon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M20 14.6A8.6 8.6 0 1 1 9.4 4a7.1 7.1 0 0 0 10.6 10.6Z" />
+    </Svg>
+  );
+}
+
+export function Sun(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="4.1" />
+      <path d="M12 2.6v2.1M12 19.3v2.1M4.4 4.4l1.5 1.5M18.1 18.1l1.5 1.5M2.6 12h2.1M19.3 12h2.1M4.4 19.6l1.5-1.5M18.1 5.9l1.5-1.5" />
+    </Svg>
+  );
+}

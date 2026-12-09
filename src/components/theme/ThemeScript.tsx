@@ -56,12 +56,31 @@ export function buildThemeScript(): string {
   const key = JSON.stringify(SETTINGS_STORAGE_KEY);
   const colors = JSON.stringify(THEME_COLOR);
   const fallback = JSON.stringify(DEFAULT_THEME);
+  const resolver = resolveTheme.toString();
+
+  // THE GUARD THAT WAS MISSING. A free variable in the serialised body is a
+  // boot-time ReferenceError inside the script's own `try`, whose `catch` sets the
+  // dark fallback and returns — so the failure is invisible: no console error, no
+  // broken page, just every light-theme user quietly pinned to dark on every load.
+  // This file shipped that way for six phases. Throw in development instead, where
+  // someone is looking; production keeps the graceful degradation.
+  if (
+    process.env.NODE_ENV !== "production" &&
+    /\b(isTheme|THEME_FIELD|DEFAULT_THEME|THEME_COLOR|SETTINGS_STORAGE_KEY)\b/.test(resolver)
+  ) {
+    throw new Error(
+      "theme.ts: resolveTheme() must not reference module bindings — its source is " +
+        "spliced into the pre-paint boot script, where those names do not exist. " +
+        "Use literals (see the warning above resolveTheme).",
+    );
+  }
+
   return `(function(){try{
 var stored=null;
 try{var raw=localStorage.getItem(${key});if(raw){var parsed=JSON.parse(raw);stored=parsed&&parsed.theme}}catch(e){}
 var prefersLight=false;
 try{prefersLight=window.matchMedia("(prefers-color-scheme: light)").matches}catch(e){}
-var theme=(${resolveTheme.toString()})(stored,prefersLight);
+var theme=(${resolver})(stored,prefersLight);
 var root=document.documentElement;
 root.setAttribute("data-theme",theme);
 root.style.colorScheme=theme;

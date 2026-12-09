@@ -74,7 +74,7 @@ export default function FirstRunHero({ trending, onPlaySingle, loading }: FirstR
   return (
     <section
       aria-labelledby="first-run-heading"
-      className="sonic-hero relative isolate overflow-hidden rounded-3xl border border-border"
+      className="z-in sonic-hero relative isolate overflow-hidden rounded-3xl border border-border"
     >
       {/* Same aurora language as the main hero, with no per-slide tint: there is
           no "current" track yet, so it keeps the brand accent rather than

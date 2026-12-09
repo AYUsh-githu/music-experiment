@@ -26,6 +26,7 @@ import AmbientNowPlaying from "@/components/ui/AmbientBackdrop";
 import ProgressBar from "./ProgressBar";
 import SeekWaveform from "./SeekWaveform";
 import FrequencyBars from "./FrequencyBars";
+import AudioReactiveBars from "./AudioReactiveBars";
 import FlipCover from "./FlipCover";
 import DecodeStrip from "./DecodeStrip";
 import ReactiveArtworkFrame from "./ReactiveArtworkFrame";
@@ -33,7 +34,8 @@ import VinylDisc from "./VinylDisc";
 import SongStatusLine from "./SongStatusLine";
 import VolumeSlider from "./VolumeSlider";
 import { useScrollLock } from "./useScrollLock";
-import { DUR, EASE, POP_TWEEN, STAGGER, DUR_CINEMATIC } from "@/lib/client/motion";import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
+import { DUR, EASE, POP_TWEEN, STAGGER, DUR_CINEMATIC } from "@/lib/client/motion";
+import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
 import { useCanHover } from "@/hooks/useCanHover";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { useKineticTitle, splitTitleWords } from "@/lib/client/useKineticTitle";
@@ -42,6 +44,11 @@ import Artwork from "@/components/track/Artwork";
 import Marquee from "@/components/ui/Marquee";
 import TrackContextMenu from "@/components/track/TrackContextMenu";
 import LyricsPanel, { LyricsSkeleton } from "@/components/lyrics/LyricsPanel";
+import { toast } from "@/lib/client/toast";
+import {
+  useAudioVisualsEnabled,
+  toggleAudioVisuals,
+} from "@/lib/client/audioVisuals";
 import {
   SkipBack,
   SkipForward,
@@ -55,6 +62,7 @@ import {
   VolumeLow,
   VolumeMute,
   Heart,
+  Waveform,
 } from "@/components/ui/icons";
 
 /**
@@ -129,6 +137,7 @@ export default function FullPlayer() {
   // queue, or any persisted setting, so it resets to the cover on each open.
   const [vinyl, setVinyl] = useState(false);
   const [favoritePending, setFavoritePending] = useState(false);
+  const audioVisualsEnabled = useAudioVisualsEnabled();
 
   // Seed the heart from IndexedDB whenever the loaded track changes.
   useEffect(() => {
@@ -770,9 +779,39 @@ export default function FullPlayer() {
               // the section edge (the last 6px of horizontal overflow).
               className="mt-4 w-full min-w-0 max-w-sm"
             >
-              {/* Playhead-driven visualizer (see FrequencyBars: deliberately NOT a
-                  real audio analyser, to avoid silencing the shared <audio>). */}
-              <FrequencyBars seed={currentTrack.id} currentTime={progress} playing={playing} />
+              <div className="mb-1 flex items-center justify-between px-1">
+                <span className="text-[11px] font-medium tracking-wide text-muted">VISUALIZER</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const enabled = await toggleAudioVisuals();
+                      if (!enabled && !audioVisualsEnabled) {
+                        toast.info("Audio-reactive visuals are unavailable in this browser.");
+                      }
+                    } catch {
+                      toast.info("Could not enable audio-reactive visuals. Playback is unchanged.");
+                    }
+                  }}
+                  aria-pressed={audioVisualsEnabled}
+                  aria-label={audioVisualsEnabled ? "Turn off audio-reactive visuals" : "Turn on audio-reactive visuals"}
+                  title={audioVisualsEnabled ? "Audio-reactive visuals on" : "Audio-reactive visuals off"}
+                  className={cn(
+                    "flex min-h-9 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted transition-colors hover:bg-surface-2 hover:text-text aria-pressed:text-accent",
+                    audioVisualsEnabled && "bg-accent/10"
+                  )}
+                >
+                  <Waveform className="h-4 w-4" />
+                  {audioVisualsEnabled ? "Live" : "Live audio"}
+                </button>
+              </div>
+              {/* Live spectrum is opt-in; the default remains the established
+                  playhead visual and never attaches to the audio output. */}
+              {audioVisualsEnabled ? (
+                <AudioReactiveBars enabled={audioVisualsEnabled} playing={playing} />
+              ) : (
+                <FrequencyBars seed={currentTrack.id} currentTime={progress} playing={playing} />
+              )}
               <ProgressBar variant="wave" progress={progress} duration={duration} onSeek={seek} />
             </motion.div>
 

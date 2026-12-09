@@ -227,7 +227,7 @@ export default function HomeHero({
           step(-1);
         }
       }}
-      className="sonic-hero relative isolate overflow-hidden rounded-3xl border border-border"
+      className="z-in sonic-hero relative isolate overflow-hidden rounded-3xl border border-border"
     >
       {/* Tinted aurora: two stacked layers crossfading between slides. Both are
           pre-blurred static gradients (filter is never animated). */}

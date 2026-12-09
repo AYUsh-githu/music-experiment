@@ -30,11 +30,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import {
-  getFavorites,
-  getHistory,
-  getPlaylists,
-} from "@/lib/client/db";
+import { getFavorites, getHistory, getPlaylists } from "@/lib/client/db";
 import { LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
 import { Trophy } from "@/components/ui/icons";
 import AnimatedNumber from "@/components/ui/AnimatedNumber";
@@ -138,7 +134,11 @@ export default function LibraryBadges() {
         // observed count pops, and only the newly-earned badge at the table's
         // earned boundary — the newest one that just crossed its threshold.
         const next = BADGES.filter((b) =>
-          b.earned({ favorites: favorites.length, plays: history.length, playlists: playlists.length })
+          b.earned({
+            favorites: favorites.length,
+            plays: history.length,
+            playlists: playlists.length,
+          }),
         );
         // WHY compare ids, not counts: BADGES is table-ordered, not unlock-ordered,
         // so the newly earned badge is not necessarily at index `prev.size`.
@@ -180,15 +180,19 @@ export default function LibraryBadges() {
   const earnedCount = BADGES.filter((b) => b.earned(counts)).length;
 
   return (
-    <section aria-labelledby="badges-heading" className="mb-6">
+    <section aria-labelledby="badges-heading" className="z-in mb-6">
       {/* The heading carries the tally so the progress is understandable without
           seeing which individual chips are lit. */}
-      <h2 id="badges-heading" className="text-xs font-semibold uppercase tracking-wide text-muted">
+      <h2
+        id="badges-heading"
+        className="text-xs font-semibold uppercase tracking-wide text-muted"
+      >
         {/* The tally counts up rather than popping in (Phase 6). `aria-live`
             is deliberately absent: a counter that animates on every library
             change would interrupt a screen-reader user mid-task. The sr-only
             twin inside AnimatedNumber carries the settled value. */}
-        Milestones · <AnimatedNumber value={earnedCount} />/<AnimatedNumber value={BADGES.length} />
+        Milestones · <AnimatedNumber value={earnedCount} />/
+        <AnimatedNumber value={BADGES.length} />
       </h2>
 
       <ul className="mt-2 flex flex-wrap gap-2">
@@ -197,12 +201,14 @@ export default function LibraryBadges() {
           return (
             <li key={badge.id}>
               <span
-                title={earned ? badge.description : `Locked — ${badge.description}`}
+                title={
+                  earned ? badge.description : `Locked — ${badge.description}`
+                }
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs",
                   earned
                     ? "border-accent/40 bg-accent/10 text-accent"
-                    : "border-border bg-surface text-muted opacity-50"
+                    : "border-border bg-surface text-muted opacity-50",
                 )}
               >
                 {/* Badge-unlock pop (Phase 7 celebration): re-keying this span
@@ -216,14 +222,16 @@ export default function LibraryBadges() {
                   aria-hidden
                   className={cn(
                     "grid place-items-center",
-                    popId === badge.id && "sonic-fab-pop"
+                    popId === badge.id && "sonic-fab-pop",
                   )}
                 >
                   <Trophy className="h-3.5 w-3.5 shrink-0" />
                 </span>
                 {badge.label}
                 {/* Status is in the DOM, not only implied by colour. */}
-                <span className="sr-only">{earned ? "— earned" : "— locked"}</span>
+                <span className="sr-only">
+                  {earned ? "— earned" : "— locked"}
+                </span>
               </span>
             </li>
           );

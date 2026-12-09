@@ -16,24 +16,16 @@
  * the player resolves the ephemeral stream server-side from the track's videoId.
  */
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import type { SearchResponse, Track } from "@/lib/types";
 import { getHistoryWithTimestamps } from "@/lib/client/db";
 import { requestPlay, requestPlayQueue } from "@/lib/client/playerBridge";
 import { usePlayer, LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
 import { usePageVisible } from "@/hooks/usePageVisible";
-import { useDeferredLoading } from "@/hooks/useDeferredLoading";
-import TrackCardRow, {
-  type RowState,
-  type TrackCardRowItem,
-  type TrackWithMeta,
-} from "@/components/home/TrackCardRow";
-import JumpBackIn from "@/components/home/JumpBackIn";
-import DiscoveryWheel from "@/components/home/DiscoveryWheel";
-import HomeHero from "@/components/home/HomeHero";
-// First-run onboarding band (Workstream B). Presentation only — see its gate
-// in the render below and the doc block on the component itself.
-import FirstRunHero from "@/components/home/FirstRunHero";
-import Reveal from "@/components/ui/Reveal";
+import Artwork from "@/components/track/Artwork";
+import TrackContextMenu from "@/components/track/TrackContextMenu";
+import ProgressBar from "@/components/player/ProgressBar";
+import { ArrowRight, Clock, Pause, Play, Search, Sparkle, Waveform } from "@/components/ui/icons";
 
 /** Lifecycle of the /api/trending fetch; mirrors the search page's Status union. */
 type TrendingState =
@@ -110,6 +102,94 @@ function formatRelativeTime(at: number | null): string | null {
   }
 }
 
+function HomeTrackTile({
+  track,
+  index,
+  onPlay,
+}: {
+  track: Track;
+  index: number;
+  onPlay: (track: Track, index: number) => void;
+}) {
+  const { currentTrack, playing, togglePlay } = usePlayer();
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const isCurrent = currentTrack?.id === track.id;
+
+  const play = () => {
+    if (isCurrent) togglePlay();
+    else onPlay(track, index);
+  };
+
+  return (
+    <article
+      ref={surfaceRef}
+      aria-current={isCurrent ? "true" : undefined}
+      className="group relative min-w-0 overflow-hidden rounded-2xl border border-border bg-surface transition-transform duration-200 hover:-translate-y-1 active:scale-[0.98]"
+    >
+      <TrackContextMenu
+        track={track}
+        label={`More options for ${track.title}`}
+        pressSurfaceRef={surfaceRef}
+        triggerClassName="absolute right-2 top-2 z-10 bg-black/50 text-white opacity-0 backdrop-blur group-hover:opacity-100 group-focus-within:opacity-100"
+      />
+      <button
+        type="button"
+        onClick={play}
+        aria-label={isCurrent && playing ? `Pause ${track.title}` : `Play ${track.title} by ${track.artist}`}
+        className="relative block aspect-[1.12/1] w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+      >
+        <Artwork track={track} size="h-full w-full rounded-none" />
+        <span className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/10 to-transparent" />
+        <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 p-2.5 text-white sm:p-3">
+          <span className="min-w-0">
+            <span className="block truncate text-xs font-semibold sm:text-sm">{track.title}</span>
+            <span className="mt-0.5 block truncate text-[10px] text-white/75 sm:text-[11px]">{track.artist}</span>
+          </span>
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/80 text-slate-950 shadow-lg transition-transform group-hover:scale-105">
+            {isCurrent && playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+          </span>
+        </span>
+      </button>
+    </article>
+  );
+}
+
+function RecentTrack({
+  track,
+  meta,
+  onPlay,
+}: {
+  track: Track;
+  meta?: string | null;
+  onPlay: (track: Track) => void;
+}) {
+  const { currentTrack, playing, togglePlay } = usePlayer();
+  const isCurrent = currentTrack?.id === track.id;
+  return (
+    <button
+      type="button"
+      onClick={() => (isCurrent ? togglePlay() : onPlay(track))}
+      aria-label={isCurrent && playing ? `Pause ${track.title}` : `Play ${track.title} by ${track.artist}`}
+      className="group flex min-w-0 flex-col items-start gap-2 rounded-xl p-1 text-left transition-colors hover:bg-surface/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      <span className="relative aspect-square w-full overflow-hidden rounded-full bg-surface-2 ring-1 ring-border transition-transform group-hover:scale-[1.04]">
+        <Artwork track={track} size="h-full w-full rounded-full" />
+        {isCurrent && <span className="absolute inset-0 rounded-full ring-2 ring-inset ring-accent" />}
+      </span>
+      <span className="w-full truncate text-xs font-semibold text-text">{track.title}</span>
+      <span className="-mt-2 w-full truncate text-[11px] text-muted">{track.artist}</span>
+      {meta && <span className="-mt-2 w-full truncate text-[10px] text-muted/75">{meta}</span>}
+    </button>
+  );
+}
+
+const HOME_MOODS = [
+  { title: "Focus", subtitle: "Deep work mode", emoji: "⌖", wash: "from-sky-500/40 to-blue-950/80" },
+  { title: "Chill", subtitle: "Relax & unwind", emoji: "✿", wash: "from-violet-500/40 to-indigo-950/80" },
+  { title: "Energy", subtitle: "Get moving", emoji: "⚡", wash: "from-orange-500/50 to-rose-950/80" },
+  { title: "Late night", subtitle: "Dream bigger", emoji: "☾", wash: "from-blue-500/40 to-slate-950/80" },
+];
+
 export default function HomeView() {
   const [trendingState, setTrendingState] = useState<TrendingState>({ phase: "loading" });
   const [trending, setTrending] = useState<Track[]>([]);
@@ -124,7 +204,7 @@ export default function HomeView() {
   const abortRef = useRef<AbortController | null>(null);
 
   // The currently-playing track drives a "recently played" refresh (defect 9).
-  const { currentTrack } = usePlayer();
+  const { currentTrack, playing, progress, duration, togglePlay, seek } = usePlayer();
 
   /* Fetch the trending shelf once (and again on retry). */
   useEffect(() => {
@@ -248,173 +328,192 @@ export default function HomeView() {
   // History / jump-back-in play a single track via the plain bridge path.
   const handleSinglePlay = (track: Track) => requestPlay(track);
 
-  const trendingRowState: RowState =
-    trendingState.phase === "loading"
-      ? { phase: "loading" }
-      : trendingState.phase === "error"
-        ? { phase: "error", message: "Trending unavailable" }
-        : trending.length > 0
-          ? { phase: "ready" }
-          : { phase: "empty" };
-
-  const historyRowState: RowState =
-    history.length > 0 ? { phase: "ready" } : { phase: "empty" };
-
-  const historyRows: TrackCardRowItem[] = history.map((entry) => ({
-    track: entry.track,
-    meta: formatRelativeTime(entry.at),
-  }));
-
-  // Most recent play = the first row in the history list; drives Jump back in.
-  // The recency caption rides on the same object as the track (TrackWithMeta,
-  // declared above) so JumpBackIn/TrackCard can show it without a second prop
-  // path, and every other Track field is passed through untouched.
-  const jumpRow: TrackCardRowItem | null =
-    historyRows.length > 0 ? historyRows[0] : null;
-  const mostRecent: TrackWithMeta | null = jumpRow
-    ? { ...jumpRow.track, meta: jumpRow.meta }
-    : null;
-
-  // §2.3 hero fallback: when there is no history yet, the featured card shows
-  // the top trending item instead (data already fetched — no new API call).
-  // Neither source having anything leaves the existing "Ready when you are."
-  // empty state on screen.
-  const heroFallback: TrackWithMeta | null = trending[0] ?? null;
-
-  // Deferred gate (WS6): Trending shows its skeletons only once loading clearly
-  // outlives a fast/cached response, and holds them a minimum window when shown.
-  // Recently played reads local IndexedDB and resolves in a frame, so it starts
-  // as an empty shelf rather than a skeleton — no flash, no false loading.
-  const showTrendingSkeleton = useDeferredLoading(trendingState.phase === "loading", {
-    delay: 120,
-    minDisplay: 350,
-  });
+  const recentTracks = history.slice(0, 5);
+  const featuredTrack = history[0]?.track ?? trending[0] ?? null;
+  const continueTrack = currentTrack ?? history[0]?.track ?? trending[0] ?? null;
+  const continueIsCurrent = !!continueTrack && currentTrack?.id === continueTrack.id;
+  const continueDuration = continueIsCurrent ? duration || continueTrack?.duration || 0 : continueTrack?.duration ?? 0;
+  const continueProgress = continueIsCurrent ? progress : 0;
+  const progressPercent = continueDuration > 0 ? Math.min(100, (continueProgress / continueDuration) * 100) : 0;
+  const mainPlay = () => {
+    if (!featuredTrack) return;
+    if (currentTrack?.id === featuredTrack.id) togglePlay();
+    else if (trending.some((track) => track.id === featuredTrack.id)) {
+      requestPlayQueue(trending, trending.findIndex((track) => track.id === featuredTrack.id));
+    } else handleSinglePlay(featuredTrack);
+  };
+  const surprise = () => {
+    if (!trending.length) return;
+    const index = Math.floor(Math.random() * trending.length);
+    requestPlayQueue(trending, index);
+  };
 
   return (
-    <>
-      {/* Phase 7 hero — replaces the plain "Home" <h1>. All data is already in
-          this component's state, so the hero provokes no fetch. It calls the
-          exact same bridge functions the shelves below use. */}
-      {/* First run (never played anything): the carousel has nothing personal to
-          feature yet, so it would open on a generic chart slide with no context.
-          The onboarding band answers "where do I start" instead. It is
-          presentation-only and adds no data path: "Surprise me" picks from the
-          `trending` array already in state and plays it through handleSinglePlay
-          (→ requestPlay), exactly like JumpBackIn. Gated on an EMPTY history, not
-          on the trending count, so it disappears for good after the first play. */}
-      {history.length === 0 ? (
-        <FirstRunHero
-          trending={trending}
-          onPlaySingle={handleSinglePlay}
-          loading={trendingState.phase === "loading"}
-        />
-      ) : (
-        (trending.length > 0 || history.length > 0) && (
-          <HomeHero
-            history={history.map((h) => ({ ...h.track, meta: formatRelativeTime(h.at) }))}
-            trending={trending}
-            onPlayQueue={(i) => requestPlayQueue(trending, i)}
-            onPlaySingle={handleSinglePlay}
-          />
-        )
-      )}
-      {/* Bento on large screens: the two track shelves sit side by side so a
-          1440px-wide column is filled rather than leaving two narrow rows with
-          dead space. Below lg everything stays a single column, so the mobile
-          reading order is untouched.
+    <div className="mx-auto w-full max-w-[1680px] pb-4">
+      <div className="grid min-w-0 grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(250px,300px)]">
+        <div className="min-w-0 space-y-6">
+          <section className="sonic-home-feature relative isolate grid min-h-[300px] overflow-hidden rounded-[26px] border border-border sm:min-h-[330px] lg:grid-cols-[minmax(0,1fr)_minmax(220px,0.8fr)]">
+            {featuredTrack?.artwork && (
+              // eslint-disable-next-line @next/next/no-img-element -- existing track artwork is used as a decorative home backdrop
+              <img src={featuredTrack.artwork} alt="" aria-hidden className="absolute inset-0 -z-20 h-full w-full object-cover opacity-45" />
+            )}
+            <div aria-hidden className="absolute inset-0 -z-10 bg-[linear-gradient(100deg,rgba(3,12,18,.96)_0%,rgba(3,18,25,.78)_48%,rgba(3,12,18,.28)_100%)]" />
+            <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(80%_100%_at_0%_0%,rgba(13,214,206,.27),transparent_72%)]" />
+            <div className="relative z-10 flex min-w-0 flex-col items-start justify-center p-6 sm:p-8 lg:p-10">
+              <p className="text-xs font-bold uppercase tracking-[0.2em] text-accent-2">Sonic · your soundtrack</p>
+              <h1 className="sonic-type-display mt-3 max-w-3xl font-bold leading-[1.04] tracking-tight text-white">
+                Welcome back<span className="text-accent-2">.</span>
+              </h1>
+              <p className="mt-3 max-w-lg text-base text-white/75 sm:text-lg">Let the music take you higher <span aria-hidden>♫</span></p>
+              {featuredTrack && <p className="mt-4 max-w-lg truncate text-sm font-medium text-white/80">{featuredTrack.title} <span className="text-white/60">· {featuredTrack.artist}</span></p>}
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={mainPlay}
+                  disabled={!featuredTrack}
+                  className="inline-flex h-12 items-center gap-2 rounded-full bg-accent px-6 text-sm font-bold text-on-accent shadow-lg shadow-accent/25 transition-transform hover:-translate-y-0.5 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {currentTrack?.id === featuredTrack?.id && playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
+                  {currentTrack?.id === featuredTrack?.id && playing ? "Pause" : "Play now"}
+                </button>
+                <Link href="/search" className="inline-flex h-12 items-center gap-2 rounded-full border border-white/20 bg-black/20 px-5 text-sm font-semibold text-white transition-colors hover:bg-white/10">
+                  <Search className="h-4 w-4" /> Explore music <ArrowRight className="h-4 w-4" />
+                </Link>
+              </div>
+              <div className="mt-6 flex items-center gap-2" aria-label={`${trending.length} trending tracks`}>
+                {[0, 1, 2].map((dot) => <span key={dot} className={`h-2 rounded-full transition-all ${dot === 0 ? "w-7 bg-accent-2" : "w-2 bg-white/45"}`} />)}
+                <span className="ml-2 text-xs text-white/60">{trendingState.phase === "loading" ? "Finding your next favorite…" : `${trending.length} tracks ready to discover`}</span>
+              </div>
+            </div>
+            <div className="relative hidden min-h-[280px] items-center justify-center p-7 lg:flex">
+              {featuredTrack ? (
+                <div className="relative aspect-square w-full max-w-[270px] overflow-hidden rounded-[26px] border border-white/20 shadow-2xl shadow-black/40">
+                  <Artwork track={featuredTrack} size="h-full w-full rounded-none" eager />
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-4 pt-14 text-white">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-accent-2">On repeat</p>
+                    <p className="mt-1 truncate font-semibold">{featuredTrack.title}</p>
+                    <p className="truncate text-xs text-white/65">{featuredTrack.artist}</p>
+                  </div>
+                </div>
+              ) : (
+                <div aria-hidden className="grid aspect-square w-full max-w-[250px] place-items-center rounded-full border border-accent/25 bg-accent/5 text-accent/80"><Waveform className="h-20 w-20" /></div>
+              )}
+            </div>
+          </section>
 
-          WHY the bento is a CONTAINER QUERY and not an `lg:` media query: the
-          columns that matter here are the width of THIS box, not of the
-          viewport. Shell's #main is only ~544px wide at a 768px viewport (the
-          sidebar takes the rest), so a viewport breakpoint would split two
-          ~250px columns at a moment when each column can no longer fit even one
-          128px card plus its gutter — the exact "shelves collide" symptom. The
-          `@container` names this box and the children query it instead.
+          <section aria-labelledby="home-trending-heading">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <h2 id="home-trending-heading" className="sonic-type-title flex items-center gap-2 font-bold text-text"><span className="text-accent-2" aria-hidden>↗</span> Trending right now</h2>
+              <Link href="/search" className="inline-flex h-11 shrink-0 items-center gap-1 text-xs font-bold uppercase tracking-wide text-accent-2 hover:text-accent">See all <ArrowRight className="h-4 w-4" /></Link>
+            </div>
+            {trendingState.phase === "loading" ? (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-5" aria-label="Loading trending tracks" aria-busy="true">
+                {Array.from({ length: 5 }, (_, index) => <div key={index} className="aspect-[1.12/1] animate-pulse rounded-2xl border border-border bg-surface" />)}
+              </div>
+            ) : trending.length ? (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-5">
+                {trending.slice(0, 5).map((track, index) => <HomeTrackTile key={track.id} track={track} index={index} onPlay={handleTrendingPlay} />)}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-border bg-surface p-5 text-sm text-muted">
+                {trendingState.phase === "error" ? (
+                  <>
+                    Trending is unavailable right now. <button type="button" onClick={() => setRetryKey((key) => key + 1)} className="font-semibold text-accent-2 underline">Try again</button> or <Link href="/search" className="font-semibold text-accent-2 underline">search for music</Link>.
+                  </>
+                ) : (
+                  <>No trending tracks are available yet. <Link href="/search" className="font-semibold text-accent-2 underline">Search for music</Link>.</>
+                )}
+              </div>
+            )}
+          </section>
 
-          `min-w-0` on the grid children is load-bearing: a grid item's default
-          `min-width: auto` refuses to shrink below its content's intrinsic
-          width, so the overflow-x scroller inside would size the column to the
-          full stack of cards and blow the grid out of the page.
+          <div className="grid min-w-0 gap-6 2xl:grid-cols-[minmax(0,1fr)_minmax(300px,0.9fr)]">
+            <section aria-labelledby="home-recent-heading" className="min-w-0">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 id="home-recent-heading" className="sonic-type-title flex items-center gap-2 font-bold text-text"><Clock className="h-5 w-5 text-accent-2" /> Recently played</h2>
+                <Link href="/library" className="inline-flex h-11 items-center gap-1 text-xs font-bold uppercase tracking-wide text-accent-2 hover:text-accent">See all <ArrowRight className="h-4 w-4" /></Link>
+              </div>
+              {recentTracks.length ? (
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+                  {recentTracks.map(({ track, at }) => <RecentTrack key={track.id} track={track} meta={formatRelativeTime(at)} onPlay={handleSinglePlay} />)}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-border bg-surface/50 p-5 text-sm text-muted">Your listening history will appear here after you play a track.</div>
+              )}
+            </section>
 
-          WHY the wrapper and the grid are TWO elements: a container query can
-          never style the element that establishes the container. With
-          `@container` and `@2xl:grid` on the same div the rules compiled but
-          matched nothing — the box stayed `display: flex` at every width. The
-          outer div is the query context; the inner div is what responds. */}
-      <div className="@container mt-6 min-w-0">
-        <div className="flex min-w-0 flex-col gap-8 @2xl:grid @2xl:grid-cols-2 @2xl:gap-x-8">
-        {/* Each shelf owns its own state, so a failure in one never blanks the
-            page — the failed shelf shows its own retry (WS6).
-
-            Reveal (§ Phase 6): each shelf fades and rises 12px as it scrolls
-            into view, with a small cascade so the second and third sections do
-            not arrive in lockstep. WHY `as="section"` on the first only: these
-            shelves were plain blocks and their heading is an <h3>; wrapping
-            them as sections is semantically right, but TrackCardRow already
-            renders its own heading container, so the wrapper stays a plain div
-            and Reveal only supplies motion. */}
-        <Reveal>
-          <TrackCardRow
-            heading="Trending"
-            ariaLabel="Trending tracks"
-            state={trendingRowState}
-            rows={trending.map((track) => ({ track }))}
-            onPlay={handleTrendingPlay}
-            showSkeleton={showTrendingSkeleton}
-            onRetry={() => setRetryKey((k) => k + 1)}
-            // §2.3: Search is the route that lists more of what trending offers.
-            showAllHref="/search"
-            showAllLabel="Search for more"
-            // Phase 8 continuity: the first trending card's artwork flies into
-            // the matching row when the Search route opens. The prefix is
-            // shared with SearchRouteHero's TrackList `layoutPrefix`, and both
-            // ends only exist for a track that is in `trending` on both sides.
-            morphPrefix="shelf-trending"
-          />
-        </Reveal>
-
-        <Reveal delay={60}>
-          <TrackCardRow
-            heading="Recently played"
-            ariaLabel="Recently played tracks"
-            state={historyRowState}
-            rows={historyRows}
-            onPlay={handleSinglePlay}
-            // §2.3: the Library history tab is the full-list home for this shelf.
-            showAllHref="/library"
-            showAllLabel="Show all"
-            // Same continuity namespace, different destination (see above).
-            morphPrefix="shelf-history"
-          />
-        </Reveal>
-
-        <Reveal delay={120}>
-          <JumpBackIn
-            mostRecent={mostRecent}
-            fallbackTrack={heroFallback}
-            onPlay={handleSinglePlay}
-          />
-        </Reveal>
-
-        {/* Discovery wheel (§ Phase 5). Pool = recent history + trending, both
-            already in memory — the wheel adds no fetch. Deduplication happens
-            inside the component, and it plays through the same single-track
-            bridge path as the history rows, so it needs no new plumbing. */}
-        <Reveal delay={180}>
-          <DiscoveryWheel
-            tracks={[...history.map((h) => h.track), ...trending]}
-            onPlay={handleSinglePlay}
-          />
-        </Reveal>
+            <section aria-labelledby="home-continue-heading" className="min-w-0">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 id="home-continue-heading" className="sonic-type-title flex items-center gap-2 font-bold text-text"><span className="grid h-6 w-6 place-items-center rounded-full bg-accent text-on-accent"><Play className="h-3.5 w-3.5" /></span> Continue listening</h2>
+                <Link href="/library" className="inline-flex h-11 items-center text-xs font-bold uppercase tracking-wide text-accent-2 hover:text-accent">See all <ArrowRight className="h-4 w-4" /></Link>
+              </div>
+              {continueTrack ? (
+                <div className="flex min-w-0 items-center gap-3 rounded-2xl border border-border bg-surface/80 p-3 sm:gap-4 sm:p-4">
+                  <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl ring-1 ring-border"><Artwork track={continueTrack} size="h-full w-full rounded-xl" eager /></div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold text-text">{continueTrack.title}</p>
+                    <p className="truncate text-xs text-muted">{continueTrack.artist}</p>
+                    <p className="mt-3 text-[11px] text-muted">{continueIsCurrent ? `${Math.round(progressPercent)}% played` : "Ready when you are"}</p>
+                    {continueIsCurrent && <ProgressBar progress={continueProgress} duration={continueDuration} onSeek={seek} variant="compact" />}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => (continueIsCurrent ? togglePlay() : handleSinglePlay(continueTrack))}
+                    aria-label={continueIsCurrent && playing ? `Pause ${continueTrack.title}` : `Play ${continueTrack.title}`}
+                    className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-on-accent shadow-lg shadow-accent/25 transition-transform hover:scale-105 active:scale-95"
+                  >
+                    {continueIsCurrent && playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-border bg-surface/50 p-5 text-sm text-muted">Play a song to pick up where you left off.</div>
+              )}
+            </section>
+          </div>
         </div>
-      </div>
 
-      {/* Mobile users don't see the desktop sidebar disclaimer, so repeat it
-          here (plan task 6) — small and muted so it never competes with content. */}
-      <footer className="mt-10 border-t border-border pt-4 text-[11px] leading-relaxed text-muted">
-        For personal testing/education only. Sources are public; not affiliated
-        with YouTube/Deezer/Saavn.
-      </footer>
-    </>
+        <aside className="space-y-5">
+          <section aria-labelledby="home-surprise-heading" className="relative isolate min-h-[240px] overflow-hidden rounded-[24px] border border-border bg-surface p-5">
+            {trending[1]?.artwork && (
+              // eslint-disable-next-line @next/next/no-img-element -- decorative image uses the already-fetched track artwork
+              <img src={trending[1].artwork} alt="" aria-hidden className="absolute inset-0 -z-20 h-full w-full object-cover opacity-40" />
+            )}
+            <div aria-hidden className="absolute inset-0 -z-10 bg-gradient-to-br from-slate-950/85 via-slate-950/55 to-cyan-950/70" />
+            <div aria-hidden className="absolute -right-8 -top-7 -z-10 h-44 w-44 rounded-full bg-accent/20 blur-3xl" />
+            <h2 id="home-surprise-heading" className="flex items-center gap-2 text-lg font-bold text-white"><Sparkle className="h-5 w-5 text-accent-2" /> Surprise me</h2>
+            <p className="mt-1 max-w-[190px] text-sm text-white/70">Discover something new, picked from today&apos;s music.</p>
+            <div className="my-4 flex justify-end">
+              {trending[1] && <div className="h-28 w-28 rotate-3 overflow-hidden rounded-2xl border border-white/20 shadow-xl"><Artwork track={trending[1]} size="h-full w-full rounded-2xl" /></div>}
+            </div>
+            <button type="button" onClick={surprise} disabled={!trending.length} className="inline-flex h-11 items-center gap-2 rounded-full border border-accent/70 bg-black/25 px-4 text-sm font-semibold text-white transition-colors hover:bg-accent hover:text-on-accent disabled:opacity-50"><Sparkle className="h-4 w-4 text-accent-2" /> Play surprise mix</button>
+          </section>
+
+          <section aria-labelledby="home-moods-heading">
+            <h2 id="home-moods-heading" className="mb-3 flex items-center gap-2 text-lg font-bold text-text"><Waveform className="h-5 w-5 text-accent-2" /> Mood vibes</h2>
+            <div className="grid grid-cols-2 gap-2.5">
+              {HOME_MOODS.map((mood) => (
+                <Link key={mood.title} href="/search" className={`group relative flex min-h-[92px] flex-col justify-end overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br ${mood.wash} p-3 transition-transform hover:-translate-y-0.5 active:scale-[0.98]`}>
+                  <span aria-hidden className="absolute right-2 top-1 text-3xl opacity-80 transition-transform group-hover:scale-110">{mood.emoji}</span>
+                  <span className="font-bold text-white">{mood.title}</span>
+                  <span className="text-[11px] text-white/75">{mood.subtitle}</span>
+                </Link>
+              ))}
+            </div>
+          </section>
+
+          <section className="relative isolate min-h-[190px] overflow-hidden rounded-[24px] border border-border bg-gradient-to-br from-indigo-950 via-slate-900 to-cyan-950 p-5">
+            {trending[2]?.artwork && (
+              // eslint-disable-next-line @next/next/no-img-element -- decorative image uses the already-fetched track artwork
+              <img src={trending[2].artwork} alt="" aria-hidden className="absolute inset-0 -z-20 h-full w-full object-cover opacity-30" />
+            )}
+            <div aria-hidden className="absolute inset-0 -z-10 bg-gradient-to-r from-indigo-950/90 via-slate-950/55 to-transparent" />
+            <p className="text-lg font-bold text-white">Explore. Listen. Repeat.</p>
+            <p className="mt-2 max-w-[190px] text-sm text-white/70">Your next favorite track is closer than you think.</p>
+            <Link href="/search" className="mt-5 inline-flex h-11 items-center gap-2 rounded-full border border-accent/70 px-4 text-sm font-semibold text-accent-2 transition-colors hover:bg-accent hover:text-on-accent">Explore now <ArrowRight className="h-4 w-4" /></Link>
+          </section>
+        </aside>
+      </div>
+      <footer className="mt-8 border-t border-border pt-4 text-[11px] leading-relaxed text-muted">For personal testing/education only. Sources are public; not affiliated with YouTube/Deezer/Saavn.</footer>
+    </div>
   );
 }

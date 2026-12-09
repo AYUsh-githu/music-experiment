@@ -71,7 +71,7 @@ export default function SearchRouteHero({ hasQuery, onPick }: SearchRouteHeroPro
   }, [rotating]);
 
   return (
-    <div className="relative">
+    <div className="z-in relative">
       {/* The h1 stays a plain, static heading: the page's existing outline and
           the Topbar's title hand-off both key off it being the first-level
           heading. Motion lives on the decorative layer beneath. */}
@@ -122,7 +122,7 @@ export default function SearchRouteHero({ hasQuery, onPick }: SearchRouteHeroPro
                 aria-label={`Search ${mood.term}`}
                 className={cn(
                   "group relative flex h-11 w-full items-center gap-2 overflow-hidden rounded-xl border border-border bg-surface px-3",
-                  "text-left text-[13px] font-medium text-text transition-colors duration-[var(--dur-micro)]",
+                  "sonic-mood-action text-left text-[13px] font-medium text-text",
                   "hover:border-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-2",
                 )}
               >
@@ -135,7 +135,7 @@ export default function SearchRouteHero({ hasQuery, onPick }: SearchRouteHeroPro
                     mood.hue,
                   )}
                 />
-                <span className="relative truncate">{mood.label}</span>
+                <span className="relative z-10 truncate">{mood.label}</span>
               </button>
             </SpotlightCard>
           </li>

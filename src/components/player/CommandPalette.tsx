@@ -37,13 +37,22 @@ export default function CommandPalette() {
   const [results, setResults] = useState<Track[]>([]);
   const [active, setActive] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [searchError, setSearchError] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const player = usePlayer();
 
   // Global Ctrl/Cmd+K. Listening on window (not per page) keeps it available
   // everywhere. preventDefault stops the browser's own address-bar/search shortcut.
+  //
+  // `defaultPrevented` is the handover: /search binds the SAME chord to focus its
+  // own field (and its hint promises exactly that), and it listens in the CAPTURE
+  // phase so it claims the key before this bubble-phase listener can. Without this
+  // check one press did two things at once — focused the visible input AND opened
+  // this modal over the top of it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A held key auto-repeats; toggling on every repeat makes the palette flap.
+      if (e.defaultPrevented || e.repeat) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setOpen((v) => !v);
@@ -61,6 +70,7 @@ export default function CommandPalette() {
     setResults([]);
     setActive(0);
     setLoading(false);
+    setSearchError(false);
   }, []);
 
   // Debounced, cancellable search. The AbortController stops a slow earlier
@@ -78,12 +88,21 @@ export default function CommandPalette() {
           signal: controller.signal,
         });
         const data = (await res.json().catch(() => null)) as SearchResponse | null;
-        if (data?.ok && Array.isArray(data.results)) setResults(data.results);
-        else setResults([]);
+        if (controller.signal.aborted) return;
+        if (res.ok && data?.ok && Array.isArray(data.results)) {
+          setResults(data.results);
+          setSearchError(false);
+        } else {
+          setResults([]);
+          setSearchError(true);
+        }
       } catch (err) {
         // An aborted request is expected when the query changes; anything else
         // just leaves the list empty rather than crashing the palette.
-        if ((err as Error).name !== "AbortError") setResults([]);
+        if ((err as Error).name !== "AbortError") {
+          setResults([]);
+          setSearchError(true);
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -95,12 +114,12 @@ export default function CommandPalette() {
   }, [query, open]);
 
   const onQueryChange = (value: string) => {
+    const shouldSearch = value.trim().length >= 2;
     setQuery(value);
     setActive(0);
-    if (value.trim().length < 2) {
-      setResults([]);
-      setLoading(false);
-    }
+    setSearchError(false);
+    setLoading(shouldSearch);
+    if (!shouldSearch) setResults([]);
   };
 
   // Built-in actions are filtered by the query so "shuffle" or "mute" surface
@@ -179,7 +198,8 @@ export default function CommandPalette() {
           ref={inputRef}
           type="search"
           role="combobox"
-          aria-expanded={items.length > 0}
+          aria-expanded="true"
+          aria-busy={loading}
           aria-controls={listId}
           aria-activedescendant={items.length ? optionId(safeActive) : undefined}
           aria-autocomplete="list"
@@ -220,8 +240,15 @@ export default function CommandPalette() {
           {loading && items.length === 0 && (
             <li className="px-3 py-2.5 text-sm text-muted">Searching…</li>
           )}
-          {!loading && query.trim().length >= 2 && results.length === 0 && (
-            <li className="px-3 py-2.5 text-sm text-muted">No songs match “{query.trim()}”.</li>
+          {!loading && searchError && query.trim().length >= 2 && (
+            <li className="px-3 py-2.5 text-sm text-muted" role="status">
+              Search is unavailable right now. Try again in a moment.
+            </li>
+          )}
+          {!loading && !searchError && query.trim().length >= 2 && results.length === 0 && (
+            <li className="px-3 py-2.5 text-sm text-muted" role="status">
+              No songs match “{query.trim()}”.
+            </li>
           )}
         </ul>
       </div>

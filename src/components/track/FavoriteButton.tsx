@@ -49,11 +49,25 @@ const BURST_RADIUS = 18;
 
 /** True when the user has asked for reduced motion (SSR-safe: false on server). */
 function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function")
+    return false;
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-export default function FavoriteButton({ track }: { track: Track }) {
+export default function FavoriteButton({
+  track,
+  onToggled,
+}: {
+  track: Track;
+  /**
+   * Called with the SETTLED state after a successful toggle. Optional, so every
+   * existing call site is unchanged; a list that also shows a favourite COUNT
+   * (the library's All Songs table) needs it, because without a signal the
+   * figure below the table would keep counting the pre-click list until the
+   * window happened to regain focus.
+   */
+  onToggled?: (isFavorite: boolean) => void;
+}) {
   const [isFav, setIsFav] = useState(false);
   const [busy, setBusy] = useState(false);
   // Bumped on each successful "favorite on" so the burst re-keys and replays.
@@ -103,13 +117,19 @@ export default function FavoriteButton({ track }: { track: Track }) {
     const optimistic = !isFav;
     try {
       const next = await toggleFavorite(track); // contract: returns NEW state
+      let settled = next;
       if (next === optimistic) {
         setIsFav(next);
       } else {
         // Disagreement → ask the db what the stored truth actually is.
         const stored = await isFavorite(track).catch(() => next);
+        settled = stored;
         setIsFav(stored);
       }
+      // Tell the owner what the row really holds now, so anything derived from
+      // the same store (a count, a filter) can re-read it. Fired from the click
+      // handler, never from an effect.
+      onToggled?.(settled);
       if (next) {
         // Fire the burst + one haptic tap only when ADDING to favorites (a
         // removal is a quieter action and needs no celebration). The
@@ -130,7 +150,9 @@ export default function FavoriteButton({ track }: { track: Track }) {
     <button
       type="button"
       aria-label={
-        isFav ? `Remove ${track.title} from favorites` : `Add ${track.title} to favorites`
+        isFav
+          ? `Remove ${track.title} from favorites`
+          : `Add ${track.title} to favorites`
       }
       aria-pressed={isFav}
       disabled={busy}
@@ -152,8 +174,10 @@ export default function FavoriteButton({ track }: { track: Track }) {
         "relative grid h-11 w-11 shrink-0 place-items-center rounded-full",
         "transition-colors duration-[var(--dur-micro)] active:scale-[0.96]",
         "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1",
-        isFav ? "text-accent hover:bg-surface-2" : "text-muted hover:text-text hover:bg-surface-2",
-        { "opacity-50": busy }
+        isFav
+          ? "text-accent hover:bg-surface-2"
+          : "text-muted hover:text-text hover:bg-surface-2",
+        { "opacity-50": busy },
       )}
     >
       {/* Like burst (keyed so it replays per like). Pure transform/opacity, all
@@ -174,7 +198,9 @@ export default function FavoriteButton({ track }: { track: Track }) {
                 <motion.span
                   key={i}
                   className="absolute h-1 w-1 rounded-full bg-accent"
-                  style={heartColor ? { backgroundColor: heartColor } : undefined}
+                  style={
+                    heartColor ? { backgroundColor: heartColor } : undefined
+                  }
                   initial={{ opacity: 0.9, scale: 1, x: 0, y: 0 }}
                   animate={{ opacity: 0, scale: 0.4, x: dx, y: dy }}
                   transition={{ duration: DUR.deliberate, ease: "easeOut" }}
@@ -196,7 +222,9 @@ export default function FavoriteButton({ track }: { track: Track }) {
         animate={{ scale: [1, 1.3, 1] }}
         transition={POP_TWEEN}
         style={isFav && heartColor ? { color: heartColor } : undefined}
-        className={isFav ? "[filter:drop-shadow(0_0_6px_var(--accent-2))]" : undefined}
+        className={
+          isFav ? "[filter:drop-shadow(0_0_6px_var(--accent-2))]" : undefined
+        }
       >
         <HeartIcon />
       </motion.span>
@@ -216,7 +244,10 @@ export default function FavoriteButton({ track }: { track: Track }) {
 function vibrateOnLike(canHover: boolean): void {
   if (canHover) return; // desktop/pointer-fine: no haptic
   try {
-    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    if (
+      typeof navigator !== "undefined" &&
+      typeof navigator.vibrate === "function"
+    ) {
       navigator.vibrate(8);
     }
   } catch {

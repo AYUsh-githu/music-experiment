@@ -31,11 +31,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import {
-  getFavorites,
-  getHistory,
-  getPlaylists,
-} from "@/lib/client/db";
+import { getFavorites, getHistory, getPlaylists } from "@/lib/client/db";
 import { LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
 import { useDeferredLoading } from "@/hooks/useDeferredLoading";
 import { motion } from "framer-motion";
@@ -100,7 +96,9 @@ interface LibraryRouteHeroProps {
   refreshKey?: number;
 }
 
-export default function LibraryRouteHero({ refreshKey = 0 }: LibraryRouteHeroProps) {
+export default function LibraryRouteHero({
+  refreshKey = 0,
+}: LibraryRouteHeroProps) {
   const [stats, setStats] = useState<LibraryStats | null>(null);
 
   useEffect(() => {
@@ -150,7 +148,10 @@ export default function LibraryRouteHero({ refreshKey = 0 }: LibraryRouteHeroPro
   // Deferred gate: only show placeholders when the IndexedDB read clearly
   // outlives a fast response, and hold them briefly so a slow read does not
   // flash its placeholders in and straight out.
-  const showSkeleton = useDeferredLoading(stats === null, { delay: 120, minDisplay: 350 });
+  const showSkeleton = useDeferredLoading(stats === null, {
+    delay: 120,
+    minDisplay: 350,
+  });
 
   const total = useMemo(() => {
     if (!stats) return 0;
@@ -158,7 +159,7 @@ export default function LibraryRouteHero({ refreshKey = 0 }: LibraryRouteHeroPro
   }, [stats]);
 
   return (
-    <header className="relative">
+    <header className="z-in relative">
       {/* Decorative wash behind the band. A static gradient (no filter, no
           animation) so it costs nothing and cannot affect the scroll container. */}
       <div
@@ -173,7 +174,10 @@ export default function LibraryRouteHero({ refreshKey = 0 }: LibraryRouteHeroPro
       <h1 className="sonic-type-display sonic-hero-title font-bold tracking-tight text-text">
         Library
       </h1>
-      <span aria-hidden className="sonic-hero-title-rule mt-1 block h-px bg-accent/40" />
+      <span
+        aria-hidden
+        className="sonic-hero-title-rule mt-1 block h-px bg-accent/40"
+      />
       <p className="sonic-type-lead mt-1 text-muted">
         Your favorites, playlists and play history.
       </p>
@@ -217,9 +221,24 @@ export default function LibraryRouteHero({ refreshKey = 0 }: LibraryRouteHeroPro
           </>
         ) : (
           <>
-            <StatTile icon="heart" value={stats.favorites} label="Favorites" index={0} />
-            <StatTile icon="clock" value={stats.plays} label="Played" index={1} />
-            <StatTile icon="library" value={stats.playlists} label="Playlists" index={2} />
+            <StatTile
+              icon="heart"
+              value={stats.favorites}
+              label="Favorites"
+              index={0}
+            />
+            <StatTile
+              icon="clock"
+              value={stats.plays}
+              label="Played"
+              index={1}
+            />
+            <StatTile
+              icon="library"
+              value={stats.playlists}
+              label="Playlists"
+              index={2}
+            />
           </>
         )}
       </div>

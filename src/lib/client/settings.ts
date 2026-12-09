@@ -207,7 +207,7 @@ function applyTheme(theme: Theme): void {
     root.classList.toggle("dark", theme === "dark");
     // WHY every tag: Next emits one theme-color per prefers-color-scheme media,
     // so querySelector would only ever update the first (dark-media) one.
-    const color = theme === "dark" ? "#0c1014" : "#faf7f2";
+    const color = theme === "dark" ? "#06111a" : "#faf7f2";
     document
       .querySelectorAll('meta[name="theme-color"]')
       .forEach((m) => m.setAttribute("content", color));
