@@ -72,7 +72,12 @@ export async function GET(request: NextRequest): Promise<NextResponse<StreamResp
     // contract (streamUrl is ephemeral). isPreview is true ONLY for the iTunes
     // 30s preview; yt-dlp / YouTube / Saavn are full-track playback.
     const playable: Track = { ...track, streamUrl: resolved.url, isPreview: resolved.source === "itunes" };
-    return NextResponse.json({ ok: true, track: playable } satisfies StreamResponse);
+    return NextResponse.json({
+      ok: true,
+      track: playable,
+      servedBy: resolved.source,
+      resolveMs: resolved.resolveMs ?? 0,
+    } satisfies StreamResponse);
   } catch (err) {
     // resolveStream only throws ServiceError-shaped errors; narrow defensively so
     // a non-conforming throw still yields a typed 503 rather than a 500.
@@ -81,7 +86,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<StreamResp
     // log line — a crafted value could spoof/carriage-return-inject the log.
     // Log the opaque videoId (clamped to a short length) and a sanitized message.
     const safeTitle = title.replace(/[\r\n\u0000-\u001f\u007f]+/g, "").slice(0, 80);
-    console.warn(`[api/stream] failed for "${safeTitle}"`, err);
+    console.warn(`[api/stream] failed for "${safeTitle}" code=${e?.code ?? "NO_SOURCE"}`);
     // ApiError.source is limited to SourceId ('youtube' | 'saavn'), but a
     // ServiceError may name 'itunes' as the failing source. Narrow defensively so
     // an iTunes-reported failure still type-checks while staying null when unknown.
@@ -92,6 +97,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<StreamResp
       code: e?.code ?? "NO_SOURCE",
       message: e?.message ?? "Track unavailable — trying another source…",
       source,
+      ...(Array.isArray(e?.attempts) ? { attempts: e.attempts } : {}),
     };
     return NextResponse.json(apiErr, { status: 503 });
   }

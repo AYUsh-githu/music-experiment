@@ -29,7 +29,7 @@
  * `source: 'ytdlp'`.
  */
 
-import { runYtDlp } from "@/lib/server/spawn";
+import { runYtDlp, sanitizeLogText, type SpawnResult } from "@/lib/server/spawn";
 import { TTLCache } from "@/lib/server/cache";
 import { buildProxyUrl } from "@/lib/server/http";
 import { cleanTitle, cleanArtist } from "@/lib/server/text";
@@ -119,6 +119,94 @@ function rawStreamUrl(videoId: string): string {
   return `${YT_WATCH_PREFIX}${videoId}`;
 }
 
+/** Classified failure categories for yt-dlp invocations. */
+export type YtDlpFailureKind =
+  | "binary_missing"
+  | "binary_blocked"
+  | "timeout"
+  | "bot_check"
+  | "js_runtime"
+  | "format_unavailable"
+  | "video_unavailable"
+  | "network"
+  | "unknown";
+
+/** Structured failure detail attached to empty-url YtDlpSource results. */
+export interface YtDlpFailure {
+  kind: YtDlpFailureKind;
+  exitCode: number | null;
+  timedOut: boolean;
+  detail: string;
+}
+
+/** YouTube anti-bot / sign-in challenge messages. */
+const RE_BOT_CHECK =
+  /Sign in to confirm you.?re not a bot|confirm you are not a bot|use --cookies|cookies-from-browser/i;
+/** Missing JS runtime or unsolved player JS challenge warnings/errors. */
+const RE_JS_RUNTIME =
+  /No supported JavaScript runtime|JS challenge|signature solving failed|n challenge solving failed/i;
+/** Requested format absent on the video. */
+const RE_FORMAT_UNAVAILABLE =
+  /Requested format is not available|No video formats found/i;
+/** Video removed, private, age-gated, or region/member restricted. */
+const RE_VIDEO_UNAVAILABLE =
+  /Video unavailable|Private video|This video has been removed|age-restricted|members-only|Premieres in/i;
+/** Transport, DNS, TLS, or upstream 5xx/429 failures. */
+const RE_NETWORK =
+  /Unable to download|NameResolutionError|getaddrinfo|timed out|ConnectionResetError|ConnectionError|RemoteDisconnected|Network is unreachable|SSL|HTTP Error 5\d\d|HTTP Error 429/i;
+
+/** Picks the first informative stderr line, sanitized and capped at 200 chars. */
+function firstMeaningfulStderrLine(stderr: string, fallback: string): string {
+  const lines = stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const picked =
+    lines.find((line) => /^ERROR:/i.test(line)) ??
+    lines.find((line) => /^WARNING:/i.test(line)) ??
+    lines.find((line) => !line.startsWith("[debug]")) ??
+    lines[0] ??
+    fallback;
+  return sanitizeLogText(picked, 200) || sanitizeLogText(fallback, 200);
+}
+
+/** Classifies a failed yt-dlp SpawnResult from spawnError, timeout, and stderr. */
+export function classifyYtDlpFailure(
+  spawn: SpawnResult,
+  fallbackDetail?: string,
+): YtDlpFailure {
+  const fallback =
+    fallbackDetail ??
+    (spawn.spawnError ? `spawn error ${spawn.spawnError}` : `exit code ${spawn.code}`);
+  const detail = firstMeaningfulStderrLine(spawn.stderr, fallback);
+
+  let kind: YtDlpFailureKind = "unknown";
+  if (spawn.timedOut) {
+    kind = "timeout";
+  } else if (spawn.spawnError === "ENOENT") {
+    kind = "binary_missing";
+  } else if (spawn.spawnError === "EACCES" || spawn.spawnError === "EPERM") {
+    kind = "binary_blocked";
+  } else if (RE_BOT_CHECK.test(spawn.stderr)) {
+    kind = "bot_check";
+  } else if (RE_JS_RUNTIME.test(spawn.stderr)) {
+    kind = "js_runtime";
+  } else if (RE_FORMAT_UNAVAILABLE.test(spawn.stderr)) {
+    kind = "format_unavailable";
+  } else if (RE_VIDEO_UNAVAILABLE.test(spawn.stderr)) {
+    kind = "video_unavailable";
+  } else if (RE_NETWORK.test(spawn.stderr)) {
+    kind = "network";
+  }
+
+  return {
+    kind,
+    exitCode: spawn.code,
+    timedOut: spawn.timedOut,
+    detail,
+  };
+}
+
 /** Result of a yt-dlp search (metadata only, no stream yet). */
 export interface YtDlpSearchResult {
   videoId: string;
@@ -134,6 +222,7 @@ export interface YtDlpStreamResult {
   format: string;
   expiresSec: number;
   source: "ytdlp";
+  failure?: YtDlpFailure;
 }
 
 /** The meta-search + stream resolution result (the full resolveStreamFor shape). */
@@ -146,6 +235,7 @@ export interface YtDlpResolved {
   title?: string;
   artist?: string;
   durationSeconds?: number;
+  failure?: YtDlpFailure;
 }
 
 /** Raw shape yt-dlp emits; only the fields we read are typed. */
@@ -191,9 +281,22 @@ export class YtDlpSource {
    * spawn.ts and here.
    */
   async searchTrack(query: string): Promise<YtDlpSearchResult | null> {
-    const safeQuery = String(query).trim();
-    if (!safeQuery) return null;
+    const res = await this.searchTrackDetailed(query);
+    return res.hit;
+  }
 
+  private async searchTrackDetailed(
+    query: string,
+  ): Promise<{ hit: YtDlpSearchResult | null; failure?: YtDlpFailure }> {
+    const safeQuery = String(query).trim();
+    if (!safeQuery) {
+      return {
+        hit: null,
+        failure: { kind: "unknown", exitCode: null, timedOut: false, detail: "empty search query" },
+      };
+    }
+
+    const startMs = Date.now();
     const spawn = await this.run(
       [
         `ytsearch1:${safeQuery}`,
@@ -206,10 +309,25 @@ export class YtDlpSource {
       ],
       SEARCH_TIMEOUT_MS,
     );
+    const elapsed = Date.now() - startMs;
 
-    if (spawn.code !== 0 || spawn.timedOut || !spawn.stdout.trim()) return null;
+    if (spawn.code !== 0 || spawn.timedOut || !spawn.stdout.trim()) {
+      const failure = classifyYtDlpFailure(spawn, "empty search output");
+      console.warn(
+        `[ytdlp] search failed kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
+      );
+      return { hit: null, failure };
+    }
 
-    return this.parseSearchJson(spawn.stdout);
+    const hit = this.parseSearchJson(spawn.stdout);
+    if (!hit) {
+      const failure = classifyYtDlpFailure(spawn, "no usable search entries");
+      console.warn(
+        `[ytdlp] search failed kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
+      );
+      return { hit: null, failure };
+    }
+    return { hit };
   }
 
   /** Parses `--dump-single-json` output into the first search hit, or null. */
@@ -253,13 +371,23 @@ export class YtDlpSource {
   async getStream(videoId: string): Promise<YtDlpStreamResult> {
     // Reject anything that isn't a real youtube id BEFORE reaching yt-dlp.
     if (!isSafeVideoId(videoId)) {
-      return { url: "", format: "", expiresSec: 0, source: "ytdlp" };
+      const failure: YtDlpFailure = {
+        kind: "unknown",
+        exitCode: null,
+        timedOut: false,
+        detail: "invalid videoId",
+      };
+      console.warn(
+        `[ytdlp] extract failed id=invalid kind=${failure.kind} exit=null ms=0 detail=${failure.detail}`,
+      );
+      return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
     }
 
     // Cache hit → reuse the previously extracted raw URL without a new spawn.
     const cached = urlCache.get(videoId);
     if (cached) return this.proxyResult(cached);
 
+    const startMs = Date.now();
     const spawn = await this.run(
       [
         "-f",
@@ -273,16 +401,25 @@ export class YtDlpSource {
       ],
       SPAWN_TIMEOUT_MS,
     );
+    const elapsed = Date.now() - startMs;
 
     if (spawn.timedOut || spawn.code !== 0) {
-      return { url: "", format: "", expiresSec: 0, source: "ytdlp" };
+      const failure = classifyYtDlpFailure(spawn);
+      console.warn(
+        `[ytdlp] extract failed id=${videoId} kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
+      );
+      return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
     }
 
     // `-g` prints exactly one line: the streaming URL. Take the first non-empty
     // https line and discard everything else (stderr noise is already separated).
     const rawUrl = this.firstHttpsLine(spawn.stdout);
     if (!rawUrl) {
-      return { url: "", format: "", expiresSec: 0, source: "ytdlp" };
+      const failure = classifyYtDlpFailure(spawn, "no https stream URL in stdout");
+      console.warn(
+        `[ytdlp] extract failed id=${videoId} kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
+      );
+      return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
     }
 
     // Persist the raw URL so a repeated getStream for this video skips the spawn.
@@ -334,12 +471,19 @@ export class YtDlpSource {
     const artist = cleanArtist(track.artist || "");
     const query = `${title} ${artist}`.trim();
     if (!query) {
-      return { url: "", format: "", expiresSec: 0, source: "ytdlp", videoId: "" };
+      return {
+        url: "",
+        format: "",
+        expiresSec: 0,
+        source: "ytdlp",
+        videoId: "",
+        failure: { kind: "unknown", exitCode: null, timedOut: false, detail: "empty track query" },
+      };
     }
 
-    const hit = await this.searchTrack(query);
+    const { hit, failure } = await this.searchTrackDetailed(query);
     if (!hit) {
-      return { url: "", format: "", expiresSec: 0, source: "ytdlp", videoId: "" };
+      return { url: "", format: "", expiresSec: 0, source: "ytdlp", videoId: "", failure };
     }
 
     const stream = await this.getStream(hit.videoId);
@@ -352,6 +496,7 @@ export class YtDlpSource {
       title: hit.title || undefined,
       artist: hit.artist || undefined,
       durationSeconds: hit.duration > 0 ? hit.duration : undefined,
+      ...(stream.failure ? { failure: stream.failure } : {}),
     };
   }
 

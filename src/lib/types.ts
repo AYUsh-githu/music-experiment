@@ -17,6 +17,18 @@ export type TrackId = `yt:${string}` | `saavn:${string}`;
 /** Which backend produced this track. 'youtube' is primary, 'saavn' fallback. */
 export type SourceId = "youtube" | "saavn";
 
+/** Backends that can answer a stream resolution attempt. */
+export type StreamSourceId = "ytdlp" | "youtube" | "saavn" | "itunes";
+
+/** One step recorded along the stream-resolution failover chain. */
+export interface StreamAttempt {
+  source: StreamSourceId;
+  outcome: "ok" | "fail" | "skipped";
+  ms: number;
+  kind?: string;
+  detail?: string;
+}
+
 /**
  * Normalized track model used everywhere (client & server).
  * `streamUrl` is ephemeral (never persisted) — it carries the proxied URL
@@ -67,13 +79,21 @@ export interface ApiError {
   code: string;
   message: string;
   source?: SourceId;
+  attempts?: StreamAttempt[];
 }
 
 /** GET /api/search -> either an error or a normalized list. */
 export type SearchResponse = { ok: true; results: Track[] } | ApiError;
 
 /** GET /api/stream?videoId= -> proxy URL + format for the player. */
-export type StreamResponse = { ok: true; track: Track } | ApiError;
+export type StreamResponse =
+  | {
+      ok: true;
+      track: Track;
+      servedBy?: StreamSourceId;
+      resolveMs?: number;
+    }
+  | ApiError;
 
 /* -------------------------------------------------------------------------- */
 /* Player / queue state                                                        */

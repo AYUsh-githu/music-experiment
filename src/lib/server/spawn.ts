@@ -35,6 +35,22 @@ export interface SpawnResult {
   code: number | null;
   /** True when the run was aborted by our own timeout (NOT a yt-dlp exit). */
   timedOut: boolean;
+  /** Raw Node child_process error code on spawn failures (e.g. ENOENT, EACCES, EPERM). */
+  spawnError?: string;
+}
+
+/**
+ * Sanitizes untrusted process/error text before logging or returning:
+ * replaces http(s) URLs with `<url>`, strips control characters, collapses
+ * whitespace, and caps length.
+ */
+export function sanitizeLogText(raw: string, maxLen = 200): string {
+  return raw
+    .replace(/https?:\/\/\S+/gi, "<url>")
+    .replace(/[\r\n\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
 }
 
 /** Options controlling one invocation. All have safe defaults. */
@@ -159,11 +175,14 @@ export async function runYtDlp(opts: RunYtDlpOptions = {}): Promise<SpawnResult>
         // execFile calls back with null err ONLY on a clean exit 0; any other
         // exit (or spawn failure) arrives as an Error — normalize, don't throw.
         if (err) {
+          const errno = err as NodeJS.ErrnoException;
+          const spawnError = typeof errno.code === "string" ? errno.code : undefined;
           resolve({
             stdout,
             stderr,
-            code: normalizeExitCode(err as NodeJS.ErrnoException),
+            code: normalizeExitCode(errno),
             timedOut: false,
+            ...(spawnError ? { spawnError } : {}),
           });
           return;
         }

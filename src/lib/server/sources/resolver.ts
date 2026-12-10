@@ -17,7 +17,9 @@ import { iTunesSource, enrichFromItunes } from "@/lib/server/sources/iTunesSourc
 import { SaavnSource } from "@/lib/server/sources/SaavnSource";
 import { YtDlpSource } from "@/lib/server/sources/YtDlpSource";
 import { streamCache } from "@/lib/server/cache";
-import type { Track } from "@/lib/types";
+import { sanitizeLogText } from "@/lib/server/spawn";
+import { recordResolution } from "@/lib/server/telemetry";
+import type { StreamAttempt, StreamSourceId, Track } from "@/lib/types";
 import type { ServiceError } from "@/lib/server/sources/types";
 
 /** Single shared instances — never recreate per request (reuse caches + Innertube). */
@@ -34,7 +36,7 @@ export const sources: {
 };
 
 /** Backends that can actually answer a stream resolution. */
-export type StreamSource = "youtube" | "itunes" | "saavn" | "ytdlp";
+export type StreamSource = StreamSourceId;
 
 /** Result of resolving a playable stream, with which backend answered. */
 export interface ResolvedStream {
@@ -42,6 +44,8 @@ export interface ResolvedStream {
   format: string;
   source: StreamSource;
   expiresSec: number;
+  resolveMs?: number;
+  cached?: boolean;
 }
 
 /**
@@ -87,11 +91,36 @@ export async function searchTracks(q: string, limit?: number): Promise<Track[]> 
  * playable resolutions are cached — a failed/empty resolution is never stored
  * (would poison the window).
  */
+function extractFailureInfo(
+  err: unknown,
+  fallbackKind: string,
+): { kind: string; detail: string } {
+  if (err && typeof err === "object") {
+    const obj = err as { code?: unknown; message?: unknown };
+    const kind = typeof obj.code === "string" && obj.code ? obj.code : fallbackKind;
+    const rawMsg = typeof obj.message === "string" ? obj.message : "";
+    return { kind, detail: sanitizeLogText(rawMsg, 200) };
+  }
+  return { kind: fallbackKind, detail: sanitizeLogText(String(err ?? ""), 200) };
+}
+
+function formatTrail(attempts: StreamAttempt[]): string {
+  return attempts
+    .map((a) =>
+      a.outcome === "fail" && a.kind
+        ? `${a.source}:${a.outcome}(${a.kind})`
+        : `${a.source}:${a.outcome}`,
+    )
+    .join(" ");
+}
+
 export async function resolveStream(
   track: Track,
   opts?: { quality?: "best" | "low" },
 ): Promise<ResolvedStream> {
+  const startMs = Date.now();
   const quality = opts?.quality ?? "best";
+  const safeId = sanitizeLogText(track.videoId || track.id || "unknown", 64);
 
   // 4a) Cache hit → return the previously resolved /api/proxy URL immediately.
   // The cache key includes quality: 'best' and 'low' resolutions of the same
@@ -102,77 +131,152 @@ export async function resolveStream(
     const hit = parseCachedStream(cached);
     // Defensive: reuse only a well-formed entry — a corrupt/legacy JSON string
     // must not short-circuit failover (e.g. resolve again normally).
-    if (hit && hit.url) return hit;
+    if (hit && hit.url) {
+      const totalMs = Date.now() - startMs;
+      console.info(
+        `[resolveStream] id=${safeId} served=${hit.source} cached=true ms=${totalMs} trail=${hit.source}:ok`,
+      );
+      recordResolution({
+        served: hit.source,
+        cached: true,
+        ms: totalMs,
+        attempts: [{ source: hit.source, outcome: "ok", ms: totalMs }],
+      });
+      return { ...hit, resolveMs: totalMs, cached: true };
+    }
   }
 
+  const attempts: StreamAttempt[] = [];
   let resolved: ResolvedStream | undefined;
 
   // New PRIMARY: yt-dlp keyless extraction. Cheap when we already have the
   // videoId; meta-search fallback otherwise. Empty url ⇔ extraction failed → next.
-  try {
-    const yd =
-      track.videoId && /^[A-Za-z0-9_-]{6,32}$/.test(track.videoId)
-        ? await sources.ytdlp.getStream(track.videoId)
-        : await sources.ytdlp.resolveStreamFor(track);
-    if (yd.url) resolved = { ...yd, source: "ytdlp" };
-  } catch (err) {
-    console.warn(
-      `[resolveStream] yt-dlp failed for "${track.title}" (${(err as Error)?.message ?? err}) — trying YouTube/Saavn/iTunes`,
-    );
+  {
+    const t0 = Date.now();
+    try {
+      const yd =
+        track.videoId && /^[A-Za-z0-9_-]{6,32}$/.test(track.videoId)
+          ? await sources.ytdlp.getStream(track.videoId)
+          : await sources.ytdlp.resolveStreamFor(track);
+      const ms = Date.now() - t0;
+      if (yd.url) {
+        resolved = { ...yd, source: "ytdlp" };
+        attempts.push({ source: "ytdlp", outcome: "ok", ms });
+      } else {
+        attempts.push({
+          source: "ytdlp",
+          outcome: "fail",
+          ms,
+          kind: yd.failure?.kind ?? "unknown",
+          ...(yd.failure?.detail ? { detail: yd.failure.detail } : {}),
+        });
+      }
+    } catch (err) {
+      const ms = Date.now() - t0;
+      const info = extractFailureInfo(err, "unknown");
+      attempts.push({ source: "ytdlp", outcome: "fail", ms, ...info });
+    }
   }
 
   if (!resolved) {
+    const t0 = Date.now();
     try {
       const yt = await sources.youtube.getStream(track.videoId || "", { quality });
+      const ms = Date.now() - t0;
       // Defensive: only trust it if a real URL came back.
       if (yt.url) {
         resolved = { ...yt, source: "youtube" };
+        attempts.push({ source: "youtube", outcome: "ok", ms });
+      } else {
+        attempts.push({
+          source: "youtube",
+          outcome: "fail",
+          ms,
+          kind: "STREAM_UNAVAILABLE",
+          detail: "empty stream url",
+        });
       }
     } catch (err) {
-      console.warn(
-        `[resolveStream] youtube failed for "${track.title}" (${(err as Error)?.message ?? err}) — trying Saavn/iTunes`,
-      );
+      const ms = Date.now() - t0;
+      const info = extractFailureInfo(err, "STREAM_UNAVAILABLE");
+      attempts.push({ source: "youtube", outcome: "fail", ms, ...info });
     }
   }
 
   // Saavn is a genuine middle fallback, but only attempted when its (cached 60s)
   // health probe says it is reachable — otherwise we'd block on a dead host for
   // every stream and make playback slower for zero benefit.
-  if (!resolved && (await sources.saavn.isAvailable())) {
-    try {
-      // resolveStreamFor searches Saavn by the track's cleaned title/artist and
-      // resolves the *Saavn* song id it finds — NOT the YouTube videoId (Bug #4).
-      // Passing track.videoId here was the bug: /songs/{id} expects a numeric
-      // Saavn id, and a YouTube id never matched, so the fallback never fired.
-      const sn = await sources.saavn.resolveStreamFor(track);
-      if (sn.url) resolved = { ...sn, source: "saavn" };
-    } catch (err) {
-      console.warn(
-        `[resolveStream] saavn failed for "${track.title}" (${(err as Error)?.message ?? err}) — trying iTunes`,
-      );
+  if (!resolved) {
+    const t0 = Date.now();
+    const available = await sources.saavn.isAvailable();
+    if (!available) {
+      attempts.push({
+        source: "saavn",
+        outcome: "skipped",
+        ms: Date.now() - t0,
+      });
+    } else {
+      try {
+        // resolveStreamFor searches Saavn by the track's cleaned title/artist and
+        // resolves the *Saavn* song id it finds — NOT the YouTube videoId (Bug #4).
+        const sn = await sources.saavn.resolveStreamFor(track);
+        const ms = Date.now() - t0;
+        if (sn.url) {
+          resolved = { ...sn, source: "saavn" };
+          attempts.push({ source: "saavn", outcome: "ok", ms });
+        } else {
+          attempts.push({
+            source: "saavn",
+            outcome: "fail",
+            ms,
+            kind: "STREAM_UNAVAILABLE",
+            detail: "empty stream url",
+          });
+        }
+      } catch (err) {
+        const ms = Date.now() - t0;
+        const info = extractFailureInfo(err, "STREAM_UNAVAILABLE");
+        attempts.push({ source: "saavn", outcome: "fail", ms, ...info });
+      }
     }
   }
 
   if (!resolved) {
+    const t0 = Date.now();
     try {
       const it = await sources.itunes.resolvePreviewFor(track);
+      const ms = Date.now() - t0;
       resolved = { ...it, source: "itunes" };
+      attempts.push({ source: "itunes", outcome: "ok", ms });
     } catch (err) {
-      console.warn(
-        `[resolveStream] itunes failed for "${track.title}" (${(err as Error)?.message ?? err}) — no source left`,
-      );
+      const ms = Date.now() - t0;
+      const info = extractFailureInfo(err, "NO_PREVIEW");
+      attempts.push({ source: "itunes", outcome: "fail", ms, ...info });
     }
   }
 
+  const totalMs = Date.now() - startMs;
+  const trail = formatTrail(attempts);
+
   if (!resolved) {
+    console.warn(
+      `[resolveStream] id=${safeId} served=none cached=false ms=${totalMs} trail=${trail}`,
+    );
+    recordResolution({ served: "none", cached: false, ms: totalMs, attempts });
     const noSource: ServiceError = {
       ok: false,
       code: "NO_SOURCE",
       message: "Track unavailable — no stream source responded",
       source: "itunes",
+      attempts,
     };
     throw noSource;
   }
+
+  console.info(
+    `[resolveStream] id=${safeId} served=${resolved.source} cached=false ms=${totalMs} trail=${trail}`,
+  );
+  recordResolution({ served: resolved.source, cached: false, ms: totalMs, attempts });
 
   // 4b) Cache the final playable /api/proxy URL (only when it's real + typed).
   // Guarded: a store/`set` failure must never discard a resolution that worked
@@ -187,15 +291,20 @@ export async function resolveStream(
   // hit returns the same shape) — that tag is what lets /api/proxy evict THIS
   // entry when the origin rejects the URL as stale. See buildProxyUrl.
   if (resolved.url && resolved.format) {
-    resolved = { ...resolved, url: tagProxyUrl(resolved.url, cacheKey) };
+    resolved = {
+      ...resolved,
+      url: tagProxyUrl(resolved.url, cacheKey),
+      resolveMs: totalMs,
+      cached: false,
+    };
     try {
       const advertisedMs = resolved.expiresSec > 0 ? resolved.expiresSec * 1000 : undefined;
       streamCache.set(cacheKey, serializeCachedStream(resolved), advertisedMs);
     } catch (err) {
-      console.warn(`[resolveStream] cache write failed for "${track.title}" (${(err as Error)?.message ?? err}) — streaming uncached`);
+      console.warn(`[resolveStream] cache write failed for id=${safeId} (${sanitizeLogText((err as Error)?.message ?? String(err), 120)}) — streaming uncached`);
     }
   }
-  return resolved;
+  return { ...resolved, resolveMs: totalMs, cached: false };
 }
 
 /**

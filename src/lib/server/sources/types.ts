@@ -8,7 +8,7 @@
  * common interface means the resolver can try primary → fallback → typed error
  * without any route handler knowing which backend answered.
  */
-import type { Track, SearchOpts, StreamResult } from "@/lib/types";
+import type { Track, SearchOpts, StreamResult, StreamAttempt } from "@/lib/types";
 
 /**
  * A pluggable music backend. Each concrete source implements all methods.
@@ -38,4 +38,5 @@ export interface ServiceError {
   code: string;
   message: string;
   source?: "youtube" | "saavn" | "itunes" | "ytdlp";
+  attempts?: StreamAttempt[];
 }
