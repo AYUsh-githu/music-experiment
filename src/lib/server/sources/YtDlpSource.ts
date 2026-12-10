@@ -30,7 +30,7 @@
  */
 
 import { runYtDlp, sanitizeLogText, type SpawnResult } from "@/lib/server/spawn";
-import { TTLCache } from "@/lib/server/cache";
+import { healthCache, TTLCache } from "@/lib/server/cache";
 import { buildProxyUrl } from "@/lib/server/http";
 import { cleanTitle, cleanArtist } from "@/lib/server/text";
 import type { Track } from "@/lib/types";
@@ -501,12 +501,66 @@ export class YtDlpSource {
   }
 
   /**
-   * Cheap liveness probe: a single 1-hit search, no stream extraction.
-   * Mirrors the other sources' isAvailable pattern so the engine can be gated
-   * behind a health check in a future failover wiring without new code.
+   * Cheap liveness probe: a single flat-playlist 1-hit search, cached ~60s.
+   * Mirrors the other sources' isAvailable pattern so deep health probes
+   * complete well inside the 8s probe budget.
    */
   async isAvailable(): Promise<boolean> {
-    const hit = await this.searchTrack("aa");
-    return hit !== null;
+    const cached = healthCache.get("ytdlp");
+    if (cached !== undefined) return cached;
+
+    const spawn = await this.run(
+      [
+        "ytsearch1:aa",
+        "--flat-playlist",
+        "--dump-single-json",
+        "--no-playlist",
+        "--skip-download",
+        "--no-cache-dir",
+        "--no-warnings",
+        "--simulate",
+      ],
+      8_000,
+    );
+    const ok =
+      spawn.code === 0 &&
+      !spawn.timedOut &&
+      spawn.stdout.trim().length > 0 &&
+      this.parseSearchJson(spawn.stdout) !== null;
+    healthCache.set("ytdlp", ok);
+    return ok;
+  }
+
+  /**
+   * Deep health check: runs one real yt-dlp stream extraction against the
+   * stable public video jNQXAC9IVRw without using or populating urlCache.
+   * Returns only `{ ok, kind?, ms }` — never the URL or video id.
+   */
+  async probeExtract(): Promise<{ ok: boolean; kind?: string; ms: number }> {
+    const startMs = Date.now();
+    const spawn = await this.run(
+      [
+        "-f",
+        "bestaudio/best",
+        "-g",
+        `${YT_WATCH_PREFIX}jNQXAC9IVRw`,
+        "--skip-download",
+        "--no-playlist",
+        "--no-cache-dir",
+        "--simulate",
+      ],
+      15_000,
+    );
+    const ms = Date.now() - startMs;
+    if (spawn.timedOut || spawn.code !== 0) {
+      const failure = classifyYtDlpFailure(spawn);
+      return { ok: false, kind: failure.kind, ms };
+    }
+    const rawUrl = this.firstHttpsLine(spawn.stdout);
+    if (!rawUrl) {
+      const failure = classifyYtDlpFailure(spawn, "no https stream URL in stdout");
+      return { ok: false, kind: failure.kind, ms };
+    }
+    return { ok: true, ms };
   }
 }

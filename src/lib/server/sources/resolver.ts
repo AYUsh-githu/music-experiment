@@ -454,3 +454,52 @@ export async function sourceHealth(): Promise<Record<string, boolean>> {
     ytdlp: ytdlp.status === "fulfilled" ? ytdlp.value : false,
   };
 }
+
+export interface SourceProbeResult {
+  status: "up" | "down";
+  latencyMs: number;
+  detail?: string;
+}
+
+const HEALTH_PROBE_TIMEOUT_MS = 8_000;
+
+async function probeSource(
+  fn: () => Promise<boolean>,
+): Promise<SourceProbeResult> {
+  const startMs = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const up = await Promise.race([
+      fn(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("probe timed out")), HEALTH_PROBE_TIMEOUT_MS);
+      }),
+    ]);
+    const latencyMs = Date.now() - startMs;
+    return up
+      ? { status: "up", latencyMs }
+      : { status: "down", latencyMs, detail: "source unavailable" };
+  } catch (err) {
+    const latencyMs = Date.now() - startMs;
+    const msg = err instanceof Error ? err.message : "probe failed";
+    return { status: "down", latencyMs, detail: sanitizeLogText(msg, 120) };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Probes all four stream sources in parallel with an ~8s per-probe timeout.
+ * Never throws; intended for `/api/health?deep=1`.
+ */
+export async function sourceHealthDetailed(): Promise<
+  Record<StreamSourceId, SourceProbeResult>
+> {
+  const [ytdlp, youtube, saavn, itunes] = await Promise.all([
+    probeSource(() => sources.ytdlp.isAvailable()),
+    probeSource(() => sources.youtube.isAvailable()),
+    probeSource(() => sources.saavn.isAvailable()),
+    probeSource(() => sources.itunes.isAvailable()),
+  ]);
+  return { ytdlp, youtube, saavn, itunes };
+}

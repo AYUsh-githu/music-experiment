@@ -95,6 +95,60 @@ export type StreamResponse =
     }
   | ApiError;
 
+/** Per-source health + telemetry entry returned by GET /api/health. */
+export interface HealthSourceEntry {
+  okCount: number;
+  failCount: number;
+  skippedCount: number;
+  lastFailureKind?: string;
+  lastFailureDetail?: string;
+  lastFailureAt?: number;
+  lastOkAt?: number;
+  probe?: {
+    status: "up" | "down";
+    latencyMs: number;
+    detail?: string;
+  };
+}
+
+/** GET /api/health response contract. */
+export type HealthResponse =
+  | {
+      ok: true;
+      checkedAt: number;
+      deep: boolean;
+      ytdlp: {
+        present: boolean;
+        binary: string;
+        version: string | null;
+        jsRuntime: string;
+        nodeVersion: string;
+        extractCheck?: {
+          ok: boolean;
+          kind?: string;
+          ms: number;
+        };
+      };
+      sources: Record<StreamSourceId, HealthSourceEntry>;
+      recent: {
+        lastServed: {
+          source: StreamSourceId;
+          at: number;
+          cached: boolean;
+          ms: number;
+        } | null;
+        resolutions: Array<{
+          source: StreamSourceId | "none";
+          outcome: "ok" | "fail";
+          cached: boolean;
+          kind?: string;
+          ms: number;
+          at: number;
+        }>;
+      };
+    }
+  | ApiError;
+
 /* -------------------------------------------------------------------------- */
 /* Player / queue state                                                        */
 /* -------------------------------------------------------------------------- */

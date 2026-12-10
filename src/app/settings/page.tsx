@@ -58,6 +58,7 @@ import { useActiveSection } from "@/hooks/useActiveSection";
 import { APP_NAME, APP_VERSION } from "@/lib/appMeta";
 import Chip, { ChipRow } from "@/components/ui/Chip";
 import SettingsPreview from "@/components/settings/SettingsPreview";
+import SourceStatusPanel from "@/components/settings/SourceStatusPanel";
 import {
   BooleanToggle,
   OptionCard,
@@ -79,6 +80,7 @@ import {
   Settings,
   Sparkle,
   Sun,
+  TrendingUp,
   Waveform,
   X,
 } from "@/components/ui/icons";
@@ -97,6 +99,7 @@ const SECTIONS: readonly { id: string; label: string; icon: IconComponent }[] =
     { id: "appearance", label: "Appearance", icon: Sparkle },
     { id: "quality", label: "Music Quality", icon: Waveform },
     { id: "autoplay", label: "Autoplay", icon: Queue },
+    { id: "sources", label: "Source status", icon: TrendingUp },
     { id: "library", label: "Library", icon: Library },
     { id: "about", label: "About", icon: Settings },
   ];
@@ -499,6 +502,9 @@ export default function SettingsPage() {
           />
         </PanelCard>
       </SettingsSection>
+
+      {/* =========================== Source status ========================== */}
+      <SourceStatusPanel />
 
       {/* ============================ Library ============================ */}
       <SettingsSection
