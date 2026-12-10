@@ -19,9 +19,17 @@ import { invalidateStreamByTag } from "@/lib/server/sources/resolver";
 /** Non-browser UA so origin servers don't block on anti-bot heuristics. */
 const PROXY_UA = "Mozilla/5.0";
 
-/** Hard timeout for an origin fetch — a hung/broken provider must not pin the
- *  server's request pipeline forever (mirrors the fetchJson 10s policy). */
-const ORIGIN_TIMEOUT_MS = 20_000;
+/** Default timeout waiting for origin response headers (overridable via
+ *  PROXY_HEADER_TIMEOUT_MS for tests). Cleared as soon as headers arrive so
+ *  long-running streams are never cut mid-playback. */
+const DEFAULT_HEADER_TIMEOUT_MS = 20_000;
+
+function getHeaderTimeoutMs(): number {
+  const raw = process.env.PROXY_HEADER_TIMEOUT_MS;
+  if (!raw) return DEFAULT_HEADER_TIMEOUT_MS;
+  const parsed = Number(raw.trim());
+  return Number.isFinite(parsed) && parsed >= 100 ? Math.floor(parsed) : DEFAULT_HEADER_TIMEOUT_MS;
+}
 
 /**
  * Hosts the proxy may reach, by hostname suffix/equality. Only HTTPS — except
@@ -163,6 +171,30 @@ export async function GET(request: NextRequest): Promise<Response> {
   // range, but we respect the plan: pass exactly what the client sent.
   const incomingRange = request.headers.get("range");
 
+  if (request.signal.aborted) {
+    return new Response(null, { status: 499 });
+  }
+
+  const controller = new AbortController();
+  let headerTimedOut = false;
+  let clientAborted = false;
+
+  const onClientAbort = () => {
+    clientAborted = true;
+    controller.abort();
+  };
+  request.signal.addEventListener("abort", onClientAbort, { once: true });
+
+  const headerTimer = setTimeout(() => {
+    headerTimedOut = true;
+    controller.abort();
+  }, getHeaderTimeoutMs());
+
+  const cleanupListeners = () => {
+    clearTimeout(headerTimer);
+    request.signal.removeEventListener("abort", onClientAbort);
+  };
+
   try {
     const origin = await fetch(url, {
       headers: {
@@ -170,12 +202,16 @@ export async function GET(request: NextRequest): Promise<Response> {
         ...(incomingRange ? { Range: incomingRange } : {}),
         "User-Agent": PROXY_UA,
       },
-      signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS),
+      signal: controller.signal,
     });
+    // Headers arrived — disarm the header timeout so the body can stream for
+    // the full duration of the track without being cut at 20s.
+    clearTimeout(headerTimer);
 
     // A 204/HEAD-style empty body can't stream audio — treat as failure rather
     // than piping an empty stream to a confused player.
     if (!origin.body) {
+      cleanupListeners();
       const err: ApiError = {
         ok: false,
         code: "PROXY_FAILED",
@@ -217,10 +253,56 @@ export async function GET(request: NextRequest): Promise<Response> {
     // and re-resolved each play, so a stale cached 206 would corrupt playback.
     headers.set("Cache-Control", "no-store");
 
+    // Pipe chunks without buffering and forward client cancellation to the
+    // origin fetch controller so disconnects release the upstream socket.
+    const reader = origin.body.getReader();
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(ctrl) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            cleanupListeners();
+            ctrl.close();
+            return;
+          }
+          ctrl.enqueue(value);
+        } catch (err) {
+          cleanupListeners();
+          if (clientAborted) {
+            try {
+              ctrl.close();
+            } catch {
+              // stream already closed
+            }
+          } else {
+            ctrl.error(err);
+          }
+        }
+      },
+      cancel(reason) {
+        clientAborted = true;
+        cleanupListeners();
+        controller.abort();
+        return reader.cancel(reason).catch(() => undefined);
+      },
+    });
+
     // Pass the origin status through (usually 206 Partial Content) and stream
     // the body directly — never buffer it into memory (plan §3.2).
-    return new Response(origin.body as ReadableStream, { status: origin.status, headers });
+    return new Response(stream, { status: origin.status, headers });
   } catch (err) {
+    cleanupListeners();
+    if (clientAborted || request.signal.aborted) {
+      return new Response(null, { status: 499 });
+    }
+    if (headerTimedOut) {
+      const apiErr: ApiError = {
+        ok: false,
+        code: "PROXY_TIMEOUT",
+        message: "Stream proxy timed out",
+      };
+      return NextResponse.json(apiErr, { status: 504 });
+    }
     console.error(`[api/proxy] failed for ${host}${path}`, err);
     const apiErr: ApiError = {
       ok: false,
