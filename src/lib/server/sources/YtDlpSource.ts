@@ -32,6 +32,7 @@
 import { runYtDlp, sanitizeLogText, type SpawnResult } from "@/lib/server/spawn";
 import { healthCache, TTLCache } from "@/lib/server/cache";
 import { buildProxyUrl } from "@/lib/server/http";
+import { pickBestScoredCandidate } from "@/lib/server/match";
 import { cleanTitle, cleanArtist } from "@/lib/server/text";
 import type { Track } from "@/lib/types";
 
@@ -281,17 +282,18 @@ export class YtDlpSource {
    * spawn.ts and here.
    */
   async searchTrack(query: string): Promise<YtDlpSearchResult | null> {
-    const res = await this.searchTrackDetailed(query);
-    return res.hit;
+    const res = await this.searchTrackDetailed(query, 1);
+    return res.hits[0] ?? null;
   }
 
   private async searchTrackDetailed(
     query: string,
-  ): Promise<{ hit: YtDlpSearchResult | null; failure?: YtDlpFailure }> {
+    limit = 1,
+  ): Promise<{ hits: YtDlpSearchResult[]; failure?: YtDlpFailure }> {
     const safeQuery = String(query).trim();
     if (!safeQuery) {
       return {
-        hit: null,
+        hits: [],
         failure: { kind: "unknown", exitCode: null, timedOut: false, detail: "empty search query" },
       };
     }
@@ -299,7 +301,7 @@ export class YtDlpSource {
     const startMs = Date.now();
     const spawn = await this.run(
       [
-        `ytsearch1:${safeQuery}`,
+        `ytsearch${limit}:${safeQuery}`,
         "--dump-single-json",
         "--no-playlist",
         "--skip-download",
@@ -316,42 +318,47 @@ export class YtDlpSource {
       console.warn(
         `[ytdlp] search failed kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
       );
-      return { hit: null, failure };
+      return { hits: [], failure };
     }
 
-    const hit = this.parseSearchJson(spawn.stdout);
-    if (!hit) {
+    const hits = this.parseSearchJsonList(spawn.stdout);
+    if (hits.length === 0) {
       const failure = classifyYtDlpFailure(spawn, "no usable search entries");
       console.warn(
         `[ytdlp] search failed kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
       );
-      return { hit: null, failure };
+      return { hits: [], failure };
     }
-    return { hit };
+    return { hits };
   }
 
   /** Parses `--dump-single-json` output into the first search hit, or null. */
   private parseSearchJson(stdout: string): YtDlpSearchResult | null {
+    return this.parseSearchJsonList(stdout)[0] ?? null;
+  }
+
+  /** Parses `--dump-single-json` output into normalized search hits. */
+  private parseSearchJsonList(stdout: string): YtDlpSearchResult[] {
     try {
       const root = JSON.parse(stdout) as YtDlpMeta;
-      // ytsearch1 wraps the single hit in `entries`; a direct (non-search)
-      // video would put fields at the top level. Handle both defensively.
-      const entry = root.entries?.[0] ?? root;
-      const videoId = entry.id;
-      if (!videoId || !isSafeVideoId(videoId)) return null;
-
-      return {
-        videoId,
-        title: entry.title ?? "",
-        artist: entry.uploader ?? entry.channel ?? "Unknown",
-        duration:
-          typeof entry.duration === "number" && Number.isFinite(entry.duration)
-            ? Math.max(0, Math.round(entry.duration))
-            : 0,
-      };
+      const rawEntries = Array.isArray(root.entries) ? root.entries : [root];
+      const out: YtDlpSearchResult[] = [];
+      for (const entry of rawEntries) {
+        const videoId = entry?.id;
+        if (!videoId || !isSafeVideoId(videoId)) continue;
+        out.push({
+          videoId,
+          title: entry.title ?? "",
+          artist: entry.uploader ?? entry.channel ?? "Unknown",
+          duration:
+            typeof entry.duration === "number" && Number.isFinite(entry.duration)
+              ? Math.max(0, Math.round(entry.duration))
+              : 0,
+        });
+      }
+      return out;
     } catch {
-      // Malformed JSON (or an odd yt-dlp shape) → treat as "no usable hit".
-      return null;
+      return [];
     }
   }
 
@@ -481,11 +488,33 @@ export class YtDlpSource {
       };
     }
 
-    const { hit, failure } = await this.searchTrackDetailed(query);
-    if (!hit) {
+    const { hits, failure } = await this.searchTrackDetailed(query, 5);
+    if (hits.length === 0) {
       return { url: "", format: "", expiresSec: 0, source: "ytdlp", videoId: "", failure };
     }
 
+    const picked = pickBestScoredCandidate("ytdlp", track, hits, (h) => ({
+      title: h.title,
+      artist: h.artist,
+      duration: h.duration,
+    }));
+    if (!picked) {
+      return {
+        url: "",
+        format: "",
+        expiresSec: 0,
+        source: "ytdlp",
+        videoId: "",
+        failure: {
+          kind: "unknown",
+          exitCode: null,
+          timedOut: false,
+          detail: "no accepted ytdlp search match",
+        },
+      };
+    }
+
+    const hit = picked.item;
     const stream = await this.getStream(hit.videoId);
     return {
       url: stream.url,

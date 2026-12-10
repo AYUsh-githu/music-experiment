@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "qa": "tsx scripts/qa-logic.ts && tsx scripts/qa-match.ts",
     "ytdlp:doctor": "node scripts/ytdlp.mjs doctor",
     "ytdlp:update": "node scripts/ytdlp.mjs update"
   },

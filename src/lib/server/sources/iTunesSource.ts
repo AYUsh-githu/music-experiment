@@ -12,6 +12,8 @@
  */
 import { healthCache } from "@/lib/server/cache";
 import { buildProxyUrl, fetchJson } from "@/lib/server/http";
+import { pickBestScoredCandidate } from "@/lib/server/match";
+import { cleanTrackQuery } from "@/lib/server/text";
 import { itunesFetchJson } from "@/lib/server/throttle";
 import type { Track, SearchOpts, StreamResult } from "@/lib/types";
 import type { MusicSource, ServiceError } from "@/lib/server/sources/types";
@@ -74,13 +76,40 @@ export class iTunesSource implements MusicSource {
    * fetch it without CORS issues.
    */
   async resolvePreviewFor(track: Track): Promise<StreamResult> {
-    const term = encodeURIComponent(`${track.title} ${track.artist}`);
-    const url = `https://itunes.apple.com/search?term=${term}&media=music&entity=song&limit=1`;
+    const cleanQuery = cleanTrackQuery({
+      title: track.title ?? "",
+      artist: track.artist ?? "",
+    });
+    const fallbackQuery = `${track.title ?? ""} ${track.artist ?? ""}`.trim();
+    const query = cleanQuery || fallbackQuery;
+    if (!query) {
+      const err: ServiceError = {
+        ok: false,
+        code: "NO_PREVIEW",
+        message: "No iTunes preview found",
+        source: "itunes",
+      };
+      throw err;
+    }
+
+    const term = encodeURIComponent(query);
+    const url = `https://itunes.apple.com/search?term=${term}&media=music&entity=song&limit=5`;
     // Throttled + cached + 429-aware: the shared iTunes fan-out guard (see throttle.ts).
     const data = await itunesFetchJson<ItunesSearchResponse>(url);
 
-    const first = data.results?.[0];
-    if (!first?.previewUrl) {
+    const picked = pickBestScoredCandidate("itunes", track, data.results ?? [], (r) => {
+      if (!r.previewUrl || !r.trackName) return null;
+      return {
+        title: r.trackName,
+        artist: r.artistName ?? "",
+        duration:
+          typeof r.trackTimeMillis === "number" && Number.isFinite(r.trackTimeMillis)
+            ? Math.round(r.trackTimeMillis / 1000)
+            : 0,
+      };
+    });
+
+    if (!picked?.item.previewUrl) {
       const err: ServiceError = {
         ok: false,
         code: "NO_PREVIEW",
@@ -91,7 +120,7 @@ export class iTunesSource implements MusicSource {
     }
 
     return {
-      url: buildProxyUrl(first.previewUrl, "audio/x-m4a"),
+      url: buildProxyUrl(picked.item.previewUrl, "audio/x-m4a"),
       format: "audio/x-m4a",
       expiresSec: 3600,
     };

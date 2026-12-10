@@ -32,12 +32,22 @@ import type { ApiError, SourceId, StreamResponse, Track, TrackId } from "@/lib/t
  * - Success → 200 { ok, track: { ...track, streamUrl } }.
  * - Failure → 503 typed ApiError (code/message/source from the ServiceError).
  */
+const MAX_DURATION_SEC = 21_600;
+
+/** Parses an optional duration query param as a clamped whole-second integer [0, 21600]. */
+function parseDurationParam(raw: string | null): number {
+  if (!raw) return 0;
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(MAX_DURATION_SEC, Math.round(n));
+}
+
 export async function GET(request: NextRequest): Promise<NextResponse<StreamResponse>> {
   const sp = request.nextUrl.searchParams;
   const videoId = sp.get("videoId") ?? "";
   let title = sp.get("title") ?? "";
   let artist = sp.get("artist") ?? "";
-  let duration = 0; // unknown at stream time; search already carries the real value
+  let duration = parseDurationParam(sp.get("duration"));
   // Coerce an invalid/garbage value back to "best" rather than fail the request.
   const q = sp.get("quality");
   const quality: "best" | "low" = q === "low" ? "low" : "best";
@@ -52,7 +62,9 @@ export async function GET(request: NextRequest): Promise<NextResponse<StreamResp
     const info = await sources.youtube.getTrackInfo(videoId);
     if (!title) title = cleanTitle(info.title);
     if (!artist) artist = cleanArtist(info.artist);
-    if (duration === 0 && info.duration > 0) duration = info.duration;
+    if (duration === 0 && info.duration > 0) {
+      duration = Math.min(MAX_DURATION_SEC, Math.round(info.duration));
+    }
   }
 
   const track: Track = {

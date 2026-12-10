@@ -823,11 +823,16 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       // The SAME quality the prefetch path uses (settingsRef, read at fetch
       // time) so a loaded track and its prefetched successor never diverge —
       // otherwise a 'low' setting would only ever apply to the NEXT track.
+      const durParam =
+        typeof t.duration === "number" && Number.isFinite(t.duration) && t.duration > 0
+          ? `&duration=${Math.round(t.duration)}`
+          : "";
       const url =
         `/api/stream?videoId=${encodeURIComponent(t.videoId)}` +
         `&title=${encodeURIComponent(t.title)}` +
         `&artist=${encodeURIComponent(t.artist)}` +
-        `&quality=${encodeURIComponent(settingsRef.current.quality)}`;
+        `&quality=${encodeURIComponent(settingsRef.current.quality)}` +
+        durParam;
       try {
         const res = await fetch(url);
         const data: unknown = await res.json();
@@ -914,11 +919,18 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     // and attempted sets above are the real dedupe mechanism.
     inFlightPrefetchRef.current.add(nextTrack.id);
     (async () => {
+      const durParam =
+        typeof nextTrack.duration === "number" &&
+        Number.isFinite(nextTrack.duration) &&
+        nextTrack.duration > 0
+          ? `&duration=${Math.round(nextTrack.duration)}`
+          : "";
       const url =
         `/api/stream?videoId=${encodeURIComponent(nextTrack.videoId)}` +
         `&title=${encodeURIComponent(nextTrack.title)}` +
         `&artist=${encodeURIComponent(nextTrack.artist)}` +
-        `&quality=${encodeURIComponent(settingsRef.current.quality)}`;
+        `&quality=${encodeURIComponent(settingsRef.current.quality)}` +
+        durParam;
       try {
         const res = await fetch(url);
         const data: unknown = await res.json();

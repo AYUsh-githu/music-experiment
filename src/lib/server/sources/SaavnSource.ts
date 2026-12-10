@@ -20,6 +20,7 @@
  */
 import { healthCache, TTLCache } from "@/lib/server/cache";
 import { buildProxyUrl, fetchJson } from "@/lib/server/http";
+import { pickBestScoredCandidate } from "@/lib/server/match";
 import { cleanTrackQuery } from "@/lib/server/text";
 import type { Track, SearchOpts, StreamResult } from "@/lib/types";
 import type { MusicSource, ServiceError } from "@/lib/server/sources/types";
@@ -145,9 +146,15 @@ export class SaavnSource implements MusicSource {
       throw saavnError("STREAM_UNAVAILABLE", "No clean title/artist to search Saavn with");
     }
 
-    // Cache hit: reuse the known id without re-searching — the cleaned query is
-    // a stable key, so repeated resolves for the same track amortize one search.
-    const cachedId = idCache.get(query);
+    const durKey =
+      typeof track.duration === "number" && Number.isFinite(track.duration) && track.duration > 0
+        ? Math.round(track.duration)
+        : 0;
+    const cacheKey = `${query}:${durKey}`;
+
+    // Cache hit: reuse the known id without re-searching — populated only
+    // AFTER a candidate passed scoreCandidate verification.
+    const cachedId = idCache.get(cacheKey);
     if (cachedId) {
       return this.resolveById(cachedId);
     }
@@ -161,8 +168,8 @@ export class SaavnSource implements MusicSource {
       throw saavnError("STREAM_UNAVAILABLE", `No Saavn match for "${query}"`);
     }
 
-    // Persist the mapping so the next resolve for this track is a cache hit.
-    idCache.set(query, chosen.id);
+    // Persist the mapping only AFTER the candidate was accepted by the scorer.
+    idCache.set(cacheKey, chosen.id);
 
     // Prefer the search row's own downloadUrl (avoids a second lookup); the row
     // may not carry a playable entry, in which case getStream does /songs/{id}.
@@ -320,19 +327,18 @@ function largestArtwork(song: SaavnSong): string {
  */
 function pickBestMatch(results: SaavnSong[], track: Track): SaavnSong | undefined {
   if (results.length === 0) return undefined;
-  // The first hit is our catch-all fallback when the track has no duration to
-  // disambiguate by.
-  const first = results[0];
-  if (typeof track.duration === "number" && track.duration > 0) {
-    // Prefer the first row within ±3s; keep the search order (API relevance) as a
-    // tie-break so the "best" is still the most relevant even when several match.
-    const within = results.find((r) => {
-      const d = r.duration;
-      return typeof d === "number" && Math.abs(d - track.duration) <= 3;
-    });
-    return within ?? first;
-  }
-  return first;
+  const picked = pickBestScoredCandidate("saavn", track, results, (song) => {
+    if (!song.id || !song.name) return null;
+    return {
+      title: song.name,
+      artist: song.artists?.primary?.[0]?.name ?? "",
+      duration:
+        typeof song.duration === "number" && Number.isFinite(song.duration)
+          ? Math.round(song.duration)
+          : 0,
+    };
+  });
+  return picked?.item;
 }
 
 /**
