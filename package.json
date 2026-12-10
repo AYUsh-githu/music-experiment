@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "ytdlp:doctor": "node scripts/ytdlp.mjs doctor",
+    "ytdlp:update": "node scripts/ytdlp.mjs update"
   },
   "dependencies": {
     "framer-motion": "14.7.1",

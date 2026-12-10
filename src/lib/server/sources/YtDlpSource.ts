@@ -269,7 +269,6 @@ export class YtDlpSource {
         "--skip-download",
         "--no-playlist",
         "--no-cache-dir",
-        "--no-warnings",
         "--simulate",
       ],
       SPAWN_TIMEOUT_MS,

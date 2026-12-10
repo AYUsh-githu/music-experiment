@@ -50,6 +50,44 @@ export interface RunYtDlpOptions {
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const FLOOR_BUFFER = 8 * 1024 * 1024; // 8 MiB floor: dump-single-json is large.
+const DEFAULT_JS_RUNTIME = "node";
+
+/**
+ * Returns the configured yt-dlp JS runtime selector (`YTDLP_JS_RUNTIMES`),
+ * defaulting to `node` (Node.js is always present for Next.js). Setting
+ * `YTDLP_JS_RUNTIMES=none` disables JS runtimes explicitly.
+ */
+export function getConfiguredJsRuntime(): string {
+  const raw = process.env.YTDLP_JS_RUNTIMES;
+  if (raw === undefined) return DEFAULT_JS_RUNTIME;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : DEFAULT_JS_RUNTIME;
+}
+
+/**
+ * Centralizes base arguments applied to every yt-dlp invocation.
+ *
+ * WHY: yt-dlp 2026+ only enables `deno` by default; without `--js-runtimes node`
+ * YouTube extraction logs a missing-runtime warning and falls back to degraded
+ * clients. Centralizing here guarantees search, extraction and probes all get
+ * the same runtime config.
+ */
+export function getBaseYtDlpArgs(): string[] {
+  const configured = getConfiguredJsRuntime();
+  if (configured.toLowerCase() === "none") {
+    return ["--no-js-runtimes"];
+  }
+  const runtimes = configured
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (runtimes.length === 0) return ["--no-js-runtimes"];
+  const flags: string[] = [];
+  for (const rt of runtimes) {
+    flags.push("--js-runtimes", rt);
+  }
+  return flags;
+}
 
 /**
  * Resolves the yt-dlp executable path, in priority order:
@@ -100,7 +138,7 @@ function normalizeExitCode(err: NodeJS.ErrnoException): number | null {
 export async function runYtDlp(opts: RunYtDlpOptions = {}): Promise<SpawnResult> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBuffer = Math.max(opts.maxBufferBytes ?? 0, FLOOR_BUFFER);
-  const args = opts.args ?? [];
+  const args = [...getBaseYtDlpArgs(), ...(opts.args ?? [])];
 
   return new Promise<SpawnResult>((resolve) => {
     // execFile: no shell. `args` is the argv array — each element stays one
