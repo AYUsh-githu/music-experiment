@@ -21,7 +21,7 @@ import {
   sanitizeLogText,
 } from "@/lib/server/spawn";
 import { sourceHealthDetailed, sources } from "@/lib/server/sources/resolver";
-import { getTelemetrySnapshot } from "@/lib/server/telemetry";
+import { getCounters, getTelemetrySnapshot } from "@/lib/server/telemetry";
 import type { ApiError, HealthResponse, HealthSourceEntry, StreamSourceId } from "@/lib/types";
 
 const VERSION_TTL_MS = 10 * 60 * 1000;
@@ -133,6 +133,7 @@ async function buildShallowPayload(): Promise<DeepPayload> {
       lastServed: telemetry.lastServed,
       resolutions: telemetry.recent,
     },
+    perf: getCounters(),
   };
 }
 
@@ -176,6 +177,7 @@ async function runDeepHealth(): Promise<DeepPayload> {
         lastServed: telemetry.lastServed,
         resolutions: telemetry.recent,
       },
+      perf: getCounters(),
     };
 
     state.deepCache = {

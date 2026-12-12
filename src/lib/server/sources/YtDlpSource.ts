@@ -33,6 +33,7 @@ import { runYtDlp, sanitizeLogText, type SpawnResult } from "@/lib/server/spawn"
 import { healthCache, TTLCache } from "@/lib/server/cache";
 import { buildProxyUrl } from "@/lib/server/http";
 import { pickBestScoredCandidate } from "@/lib/server/match";
+import { bumpCounter } from "@/lib/server/telemetry";
 import { cleanTitle, cleanArtist } from "@/lib/server/text";
 import type { Track } from "@/lib/types";
 
@@ -261,6 +262,7 @@ export class YtDlpSource {
   private async run(args: string[], timeoutMs: number) {
     await slot.acquire();
     try {
+      bumpCounter("ytdlpSpawns");
       return await runYtDlp({ args, timeoutMs });
     } finally {
       slot.release();

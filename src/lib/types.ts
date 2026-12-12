@@ -111,6 +111,17 @@ export interface HealthSourceEntry {
   };
 }
 
+/** Performance/cache counters exposed in `/api/health` under `perf`. */
+export interface PerfCounters {
+  ytdlpSpawns: number;
+  streamInflightJoins: number;
+  queryCacheHit: number;
+  queryCacheMiss: number;
+  queryCacheStale: number;
+  hedgeStarted: number;
+  hedgeWon: number;
+}
+
 /** GET /api/health response contract. */
 export type HealthResponse =
   | {
@@ -146,6 +157,7 @@ export type HealthResponse =
           at: number;
         }>;
       };
+      perf?: PerfCounters;
     }
   | ApiError;
 

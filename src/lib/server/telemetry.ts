@@ -8,12 +8,14 @@
  * PRIVACY/SECURITY: never store track titles, artist names, video IDs, or URLs
  * here — only source ids, outcomes, failure kinds, durations, and timestamps.
  */
-import type { StreamAttempt, StreamSourceId } from "@/lib/types";
+import type { PerfCounters, StreamAttempt, StreamSourceId } from "@/lib/types";
 import { sanitizeLogText } from "@/lib/server/spawn";
 
 const TELEMETRY_KEY = "__sonic_stream_telemetry_v1__";
 const RING_CAPACITY = 25;
 const STREAM_SOURCES: readonly StreamSourceId[] = ["ytdlp", "youtube", "saavn", "itunes"];
+
+export type PerfCounterName = keyof PerfCounters;
 
 export interface SourceTelemetry {
   okCount: number;
@@ -45,10 +47,23 @@ interface TelemetryStore {
   sources: Record<StreamSourceId, SourceTelemetry>;
   recent: ResolutionRecord[];
   lastServed: LastServedRecord | null;
+  counters: PerfCounters;
 }
 
 function emptySourceStats(): SourceTelemetry {
   return { okCount: 0, failCount: 0, skippedCount: 0 };
+}
+
+function emptyCounters(): PerfCounters {
+  return {
+    ytdlpSpawns: 0,
+    streamInflightJoins: 0,
+    queryCacheHit: 0,
+    queryCacheMiss: 0,
+    queryCacheStale: 0,
+    hedgeStarted: 0,
+    hedgeWon: 0,
+  };
 }
 
 function createStore(): TelemetryStore {
@@ -61,6 +76,7 @@ function createStore(): TelemetryStore {
     },
     recent: [],
     lastServed: null,
+    counters: emptyCounters(),
   };
 }
 
@@ -68,11 +84,24 @@ function getStore(): TelemetryStore {
   const g = globalThis as Record<string, unknown>;
   const existing = g[TELEMETRY_KEY] as TelemetryStore | undefined;
   if (existing && existing.sources && Array.isArray(existing.recent)) {
+    if (!existing.counters) existing.counters = emptyCounters();
     return existing;
   }
   const fresh = createStore();
   g[TELEMETRY_KEY] = fresh;
   return fresh;
+}
+
+/** Increments one numeric performance/cache counter on the shared global store. */
+export function bumpCounter(name: PerfCounterName, by = 1): void {
+  const store = getStore();
+  store.counters[name] = (store.counters[name] ?? 0) + by;
+}
+
+/** Returns a shallow clone of all performance/cache counters. */
+export function getCounters(): PerfCounters {
+  const store = getStore();
+  return { ...emptyCounters(), ...store.counters };
 }
 
 /** Records one `/api/stream` resolution (live or cached) into telemetry. */

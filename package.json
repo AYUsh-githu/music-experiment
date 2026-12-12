@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "qa": "tsx scripts/qa-logic.ts && tsx scripts/qa-match.ts",
+    "perf:baseline": "node scripts/perf-baseline.mjs",
     "ytdlp:doctor": "node scripts/ytdlp.mjs doctor",
     "ytdlp:update": "node scripts/ytdlp.mjs update"
   },
