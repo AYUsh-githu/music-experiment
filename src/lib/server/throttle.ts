@@ -52,23 +52,42 @@ class Semaphore {
       this.active++;
       return;
     }
-    await new Promise<void>((resolve) => this.queue.push(resolve));
-    this.active++;
+    return new Promise<void>((resolve) => {
+      this.queue.push(resolve);
+    });
   }
 
-  /** Releases a slot and wakes the longest-waiting queued caller. */
+  /** Releases a slot or hands it directly to the longest-waiting caller. */
   release(): void {
-    this.active--;
     const next = this.queue.shift();
-    if (next) next();
+    if (next) {
+      // Hand the counted slot straight to the waiter without decrementing
+      // `active`, preventing a new arrival from sneaking past the cap.
+      next();
+      return;
+    }
+    this.active--;
   }
 }
 
-/** Module-level singleton: shared by ALL iTunes requests across the process. */
-const slot = new Semaphore();
+const THROTTLE_STATE_KEY = "__sonic_itunes_throttle_v1__";
 
-/** 1-hour TTL cache of decoded iTunes responses, keyed by the full request URL. */
-const cache = new TTLCache<unknown>(TTL_MS, 256);
+interface ThrottleState {
+  slot: Semaphore;
+  cache: TTLCache<unknown>;
+}
+
+function getThrottleState(): ThrottleState {
+  const g = globalThis as Record<string, unknown>;
+  const existing = g[THROTTLE_STATE_KEY] as ThrottleState | undefined;
+  if (existing?.slot && existing?.cache) return existing;
+  const fresh: ThrottleState = {
+    slot: new Semaphore(),
+    cache: new TTLCache<unknown>(TTL_MS, 256),
+  };
+  g[THROTTLE_STATE_KEY] = fresh;
+  return fresh;
+}
 
 /**
  * The one entry point every iTunes Search lookup should use. It serializes
@@ -80,6 +99,7 @@ const cache = new TTLCache<unknown>(TTL_MS, 256);
  * enrichment swallows it, resolvePreviewFor surfaces it as before.
  */
 export async function itunesFetchJson<T = unknown>(url: string): Promise<T> {
+  const { slot, cache } = getThrottleState();
   // Cache hit → no semaphore wait, no outgoing request at all.
   const cached = cache.get(url);
   if (cached !== undefined) return cached as T;

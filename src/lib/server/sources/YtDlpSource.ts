@@ -32,6 +32,7 @@
 import { runYtDlp, sanitizeLogText, type SpawnResult } from "@/lib/server/spawn";
 import { healthCache, TTLCache } from "@/lib/server/cache";
 import { buildProxyUrl } from "@/lib/server/http";
+import { shareInflight } from "@/lib/server/inflight";
 import { pickBestScoredCandidate } from "@/lib/server/match";
 import { bumpCounter } from "@/lib/server/telemetry";
 import { cleanTitle, cleanArtist } from "@/lib/server/text";
@@ -76,30 +77,39 @@ class Semaphore {
     }
     return new Promise<void>((resolve) => {
       this.queue.push(resolve);
-    }).then(() => {
-      this.active++;
     });
   }
 
   release(): void {
-    this.active--;
     const next = this.queue.shift();
-    if (next) next();
+    if (next) {
+      // Hand the counted slot directly to the next waiter without decrementing
+      // `active`, preventing concurrent arrivals from exceeding CONCURRENCY.
+      next();
+      return;
+    }
+    this.active--;
   }
 }
 
-/** Module-level singleton shared by ALL yt-dlp calls across the process. */
-const slot = new Semaphore();
+const YTDLP_STATE_KEY = "__sonic_ytdlp_state_v1__";
 
-/**
- * TTL cache mapping videoId → raw (unproxied) streaming URL.
- *
- * WHY: `getStream` pays a full yt-dlp spawn + YouTube round-trip per call.
- * Re-resolving the same video repeatedly (every failover pass) would re-spawn
- * yt-dlp each time. Keying on the videoId and caching for 20min (under the 6h
- * URL validity) lets repeated requests share one successful extraction.
- */
-const urlCache = new TTLCache<string>(URL_TTL_MS, 512);
+interface YtDlpGlobalState {
+  slot: Semaphore;
+  urlCache: TTLCache<string>;
+}
+
+function getYtDlpState(): YtDlpGlobalState {
+  const g = globalThis as Record<string, unknown>;
+  const existing = g[YTDLP_STATE_KEY] as YtDlpGlobalState | undefined;
+  if (existing?.slot && existing?.urlCache) return existing;
+  const fresh: YtDlpGlobalState = {
+    slot: new Semaphore(),
+    urlCache: new TTLCache<string>(URL_TTL_MS, 512),
+  };
+  g[YTDLP_STATE_KEY] = fresh;
+  return fresh;
+}
 
 /**
  * A strict YouTube video-id validator. YouTube ids are alphanumeric plus `-`
@@ -260,6 +270,7 @@ export class YtDlpSource {
    * Never throws for normal failures — returns the raw SpawnResult.
    */
   private async run(args: string[], timeoutMs: number) {
+    const { slot } = getYtDlpState();
     await slot.acquire();
     try {
       bumpCounter("ytdlpSpawns");
@@ -392,48 +403,60 @@ export class YtDlpSource {
       return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
     }
 
+    const { urlCache } = getYtDlpState();
+
     // Cache hit → reuse the previously extracted raw URL without a new spawn.
     const cached = urlCache.get(videoId);
     if (cached) return this.proxyResult(cached);
 
-    const startMs = Date.now();
-    const spawn = await this.run(
-      [
-        "-f",
-        "bestaudio/best",
-        "-g",
-        rawStreamUrl(videoId),
-        "--skip-download",
-        "--no-playlist",
-        "--no-cache-dir",
-        "--simulate",
-      ],
-      SPAWN_TIMEOUT_MS,
+    return shareInflight(
+      "ytdlp:getStream",
+      videoId,
+      async () => {
+        const recheck = urlCache.get(videoId);
+        if (recheck) return this.proxyResult(recheck);
+
+        const startMs = Date.now();
+        const spawn = await this.run(
+          [
+            "-f",
+            "bestaudio/best",
+            "-g",
+            rawStreamUrl(videoId),
+            "--skip-download",
+            "--no-playlist",
+            "--no-cache-dir",
+            "--simulate",
+          ],
+          SPAWN_TIMEOUT_MS,
+        );
+        const elapsed = Date.now() - startMs;
+
+        if (spawn.timedOut || spawn.code !== 0) {
+          const failure = classifyYtDlpFailure(spawn);
+          console.warn(
+            `[ytdlp] extract failed id=${videoId} kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
+          );
+          return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
+        }
+
+        // `-g` prints exactly one line: the streaming URL. Take the first non-empty
+        // https line and discard everything else (stderr noise is already separated).
+        const rawUrl = this.firstHttpsLine(spawn.stdout);
+        if (!rawUrl) {
+          const failure = classifyYtDlpFailure(spawn, "no https stream URL in stdout");
+          console.warn(
+            `[ytdlp] extract failed id=${videoId} kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
+          );
+          return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
+        }
+
+        // Persist the raw URL so a repeated getStream for this video skips the spawn.
+        urlCache.set(videoId, rawUrl);
+        return this.proxyResult(rawUrl);
+      },
+      { onJoin: () => bumpCounter("streamInflightJoins") },
     );
-    const elapsed = Date.now() - startMs;
-
-    if (spawn.timedOut || spawn.code !== 0) {
-      const failure = classifyYtDlpFailure(spawn);
-      console.warn(
-        `[ytdlp] extract failed id=${videoId} kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
-      );
-      return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
-    }
-
-    // `-g` prints exactly one line: the streaming URL. Take the first non-empty
-    // https line and discard everything else (stderr noise is already separated).
-    const rawUrl = this.firstHttpsLine(spawn.stdout);
-    if (!rawUrl) {
-      const failure = classifyYtDlpFailure(spawn, "no https stream URL in stdout");
-      console.warn(
-        `[ytdlp] extract failed id=${videoId} kind=${failure.kind} exit=${failure.exitCode} ms=${elapsed} detail=${failure.detail}`,
-      );
-      return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
-    }
-
-    // Persist the raw URL so a repeated getStream for this video skips the spawn.
-    urlCache.set(videoId, rawUrl);
-    return this.proxyResult(rawUrl);
   }
 
   /** Picks the first genuinely-https URL line from yt-dlp's stdout, or "". */

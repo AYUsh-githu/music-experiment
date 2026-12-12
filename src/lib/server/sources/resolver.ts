@@ -17,8 +17,9 @@ import { iTunesSource, enrichFromItunes } from "@/lib/server/sources/iTunesSourc
 import { SaavnSource } from "@/lib/server/sources/SaavnSource";
 import { YtDlpSource } from "@/lib/server/sources/YtDlpSource";
 import { streamCache } from "@/lib/server/cache";
+import { shareInflight } from "@/lib/server/inflight";
 import { sanitizeLogText } from "@/lib/server/spawn";
-import { recordResolution } from "@/lib/server/telemetry";
+import { bumpCounter, recordResolution } from "@/lib/server/telemetry";
 import type { StreamAttempt, StreamSourceId, Track } from "@/lib/types";
 import type { ServiceError } from "@/lib/server/sources/types";
 
@@ -146,6 +147,32 @@ export async function resolveStream(
     }
   }
 
+  let isLeader = false;
+  const resolved = await shareInflight(
+    "resolveStream",
+    cacheKey,
+    async () => {
+      isLeader = true;
+      return resolveStreamLeader(track, quality, cacheKey, safeId, startMs);
+    },
+    { onJoin: () => bumpCounter("streamInflightJoins") },
+  );
+
+  if (!isLeader) {
+    console.info(
+      `[resolveStream] id=${safeId} served=${resolved.source} cached=false joined=true ms=${Date.now() - startMs}`,
+    );
+  }
+  return resolved;
+}
+
+async function resolveStreamLeader(
+  track: Track,
+  quality: "best" | "low",
+  cacheKey: string,
+  safeId: string,
+  startMs: number,
+): Promise<ResolvedStream> {
   const attempts: StreamAttempt[] = [];
   let resolved: ResolvedStream | undefined;
 

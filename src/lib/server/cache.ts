@@ -83,8 +83,27 @@ export class TTLCache<V> {
   }
 }
 
+const GLOBAL_CACHES_KEY = "__sonic_shared_caches_v1__";
+
+interface SharedCaches {
+  healthCache: TTLCache<boolean>;
+  streamCache: TTLCache<string>;
+}
+
+function getSharedCaches(): SharedCaches {
+  const g = globalThis as Record<string, unknown>;
+  const existing = g[GLOBAL_CACHES_KEY] as SharedCaches | undefined;
+  if (existing?.healthCache && existing?.streamCache) return existing;
+  const fresh: SharedCaches = {
+    healthCache: new TTLCache<boolean>(60_000, 32),
+    streamCache: new TTLCache<string>(30 * 60 * 1000, 256),
+  };
+  g[GLOBAL_CACHES_KEY] = fresh;
+  return fresh;
+}
+
 /** Health-probe cache: YT availability, ~60s. */
-export const healthCache = new TTLCache<boolean>(60_000, 32);
+export const healthCache = getSharedCaches().healthCache;
 
 /**
  * Resolved stream-URL cache. Key = `stream:${trackId}:${quality}`.
@@ -98,4 +117,4 @@ export const healthCache = new TTLCache<boolean>(60_000, 32);
  * `expiresSec` is also passed per-entry (see `set`'s override) so each entry is
  * bounded by the shorter of the two.
  */
-export const streamCache = new TTLCache<string>(30 * 60 * 1000, 256);
+export const streamCache = getSharedCaches().streamCache;
