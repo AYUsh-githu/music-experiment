@@ -261,16 +261,18 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
     case "SET_QUEUE": {
       // Adopt an externally-provided queue (e.g. restored from storage).
       // playing:false — a reload happens outside a user gesture, so the browser
-      // blocks autoplay here. We leave the mini-player paused and let the user's
-      // first play tap (a gesture) trigger audio.play() via the play/pause effect.
+      // blocks autoplay here. We leave the mini-player paused with duration
+      // populated and defer /api/stream resolution until the user's first play tap.
+      const restored =
+        action.currentIndex >= 0 && action.currentIndex < action.queue.length
+          ? action.queue[action.currentIndex]
+          : null;
       return {
         ...state,
         queue: action.queue,
         currentIndex: action.currentIndex,
-        loadedTrack:
-          action.currentIndex >= 0 && action.currentIndex < action.queue.length
-            ? action.queue[action.currentIndex]
-            : null,
+        loadedTrack: restored,
+        duration: restored ? restored.duration || 0 : 0,
         progress: 0,
         playing: false,
         ready: false,
@@ -313,17 +315,20 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
           queue: q,
           currentIndex: -1,
           loadedTrack: null,
+          duration: 0,
           playing: false,
           ready: false,
           progress: 0,
         };
       }
       const ci = Math.min(state.currentIndex, q.length - 1);
+      const nextLoaded = q[ci];
       return {
         ...state,
         queue: q,
         currentIndex: ci,
-        loadedTrack: q[ci],
+        loadedTrack: nextLoaded,
+        duration: nextLoaded ? nextLoaded.duration || 0 : 0,
         progress: 0,
         ready: false,
         playing: state.playing, // preserve play intent — removing the current track
@@ -785,19 +790,64 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
 
   /* ------------------------- <audio> wiring ------------------------- */
 
-  // Stream the current track's URL into <audio> whenever it changes.
-  // WHY separate effect: the <audio> never remounts; we push new sources into it.
+  // Tracks which loadedTrack object + streamAttempt are currently bound to
+  // audioRef.current. Used to distinguish "pause/resume an already-bound track"
+  // from "deferred track loaded while paused (must stay unbound until play)".
+  const boundTrackRef = useRef<Track | null>(null);
+  const boundAttemptRef = useRef<number>(-1);
+  // Prevents the mount-time persist effect from overwriting localStorage before
+  // restore has run (and under Strict Mode double-effects).
+  const persistReadyRef = useRef(false);
+
+  // Stream the current track's URL into <audio> whenever playback is requested
+  // for an unbound track (or a retry bumps streamAttempt). Deferred when a track
+  // is loaded without play intent (SET_QUEUE restore, or REMOVE_FROM_QUEUE while
+  // paused) so page reload makes zero /api/stream requests until first play.
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !state.loadedTrack) return;
+    if (!audio) return;
+
+    const unbindAudio = () => {
+      if (audio.hasAttribute("src")) {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      }
+      boundTrackRef.current = null;
+      boundAttemptRef.current = -1;
+      streamLoadingRef.current = false;
+    };
 
     const t = state.loadedTrack;
+    if (!t) {
+      unbindAudio();
+      return;
+    }
+
+    const alreadyBound =
+      boundTrackRef.current === t &&
+      boundAttemptRef.current === state.streamAttempt &&
+      audio.hasAttribute("src");
+
+    // Pause / resume of an already-bound track does not re-resolve or unbind.
+    if (alreadyBound) return;
+
+    // Loaded without play intent (e.g. queue restore or paused remove): keep
+    // <audio> unbound so a later play starts THIS track instead of a stale src,
+    // and defer /api/stream until the user actually presses play.
+    if (!state.playing) {
+      unbindAudio();
+      return;
+    }
+
     // Prefetched stream for this exact track (plan §5.2): start instantly and
     // clear the entry so a later retry/normal play re-resolves fresh.
     const cached = prefetchCacheRef.current.get(t.id);
     if (cached) {
       prefetchCacheRef.current.delete(t.id);
       audio.src = cached;
+      boundTrackRef.current = t;
+      boundAttemptRef.current = state.streamAttempt;
       // A cached entry is a bare URL string — we have no source metadata for it,
       // so we cannot know whether it is an iTunes preview. Reset to false (the
       // badge just won't show for a prefetched preview, which is honest).
@@ -808,9 +858,6 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       // because `cancelled` was true) would leave streamLoadingRef stuck true
       // forever and audio.play() would never run (fix: prefetch deadlock).
       streamLoadingRef.current = false;
-      // Only begin audible playback if the user is in a playing intent. On a
-      // restore (playing:false) the src is bound now and playback waits for the
-      // user's first play tap (gesture), which the play/pause effect then starts.
       if (stateRef.current.playing) void audio.play().catch(() => undefined);
       return;
     }
@@ -838,15 +885,21 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         const data: unknown = await res.json();
         if (cancelled) return;
         if (!res.ok || (data as { ok?: boolean })?.ok !== true) {
+          boundTrackRef.current = null;
+          boundAttemptRef.current = -1;
           dispatch({ type: "SET_ERROR", message: "Track unavailable — trying another source…" });
           return;
         }
         const streamUrl = (data as { track: Track }).track.streamUrl;
         if (!streamUrl) {
+          boundTrackRef.current = null;
+          boundAttemptRef.current = -1;
           dispatch({ type: "SET_ERROR", message: "Track unavailable — trying another source…" });
           return;
         }
         audio.src = streamUrl;
+        boundTrackRef.current = t;
+        boundAttemptRef.current = state.streamAttempt;
         // Record whether this resolved stream is a ~30s preview (iTunes fallback)
         // so the UI can show an honest badge + dim out beyond-30s lyrics and the
         // seek bar matches the real (short) duration. Derived here — from the
@@ -863,6 +916,8 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         if (stateRef.current.playing) void audio.play().catch(() => undefined);
       } catch {
         if (!cancelled) {
+          boundTrackRef.current = null;
+          boundAttemptRef.current = -1;
           dispatch({ type: "SET_ERROR", message: "Track unavailable — trying another source…" });
         }
       } finally {
@@ -879,9 +934,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       // `cancelled` was true, freezing the play/pause effect).
       streamLoadingRef.current = false;
     };
-    // Re-run when the target track changes OR a retry bumps streamAttempt —
-    // not on every progress tick.
-  }, [state.loadedTrack, state.streamAttempt]);
+  }, [state.loadedTrack, state.streamAttempt, state.playing]);
 
   // 70% stream PREFETCH (plan §5.2): once the current track passes ~70% of its
   // duration, resolve the NEXT track's stream URL into a bounded cache so an
@@ -1126,9 +1179,28 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     };
   }, [playTrack, playQueue]);
 
-  // Persist queue/index/repeat/shuffle. Destructive ops wrapped so storage
-  // failures never crash playback.
+  // Restore persisted snapshot once on mount, re-verifying the index is valid
+  // (a stored index can become stale if the queue changed between sessions).
+  // Runs BEFORE persist so mount never overwrites saved localStorage with [].
   useEffect(() => {
+    const snap = loadPersistedSnapshot();
+    if (snap && snap.currentIndex >= 0 && snap.currentIndex < snap.queue.length) {
+      // Remember the restored track so the "now playing" toast skips announcing
+      // it on its first resume (reload-restore is not a fresh play intent).
+      const restored = snap.queue[snap.currentIndex];
+      if (restored) restoredPlayingIdRef.current = restored.id;
+      dispatch({ type: "SET_QUEUE", queue: snap.queue, currentIndex: snap.currentIndex });
+      return;
+    }
+    persistReadyRef.current = true;
+  }, []);
+
+  // Persist queue/index/repeat/shuffle once initial restore has settled.
+  useEffect(() => {
+    if (!persistReadyRef.current) {
+      if (state.queue.length === 0) return;
+      persistReadyRef.current = true;
+    }
     try {
       const snapshot: PersistedSnapshot = {
         queue: state.queue,
@@ -1142,44 +1214,23 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     }
   }, [state.queue, state.currentIndex, state.repeat, state.shuffle]);
 
-  // Restore persisted snapshot once on mount, re-verifying the index is valid
-  // (a stored index can become stale if the queue changed between sessions).
-  useEffect(() => {
-    const snap = loadPersistedSnapshot();
-    if (snap && snap.currentIndex >= 0 && snap.currentIndex < snap.queue.length) {
-      // Remember the restored track so the "now playing" toast skips announcing
-      // it on its first resume (reload-restore is not a fresh play intent).
-      const restored = snap.queue[snap.currentIndex];
-      if (restored) restoredPlayingIdRef.current = restored.id;
-      dispatch({ type: "SET_QUEUE", queue: snap.queue, currentIndex: snap.currentIndex });
-    }
-  }, []);
-
   /* ---------------------------- actions ------------------------------ */
 
   const togglePlay = useCallback(() => {
+    const s = stateRef.current;
     const audio = audioRef.current;
-    // If nothing is loaded but a track is in state, let the effect stream it.
-    // WHY RETRY_STREAM (not PLAY_TRACK): on a fast play tap the stream for the
-    // restored/queued track may still be resolving (audio.src empty). PLAY_TRACK
-    // would REPLACE the whole (possibly multi-track) restored queue with a single
-    // track, wiping its contents. RETRY_STREAM keeps the queue, sets playing:true
-    // so the (gesture-driven) play() in the stream effect actually starts audio,
-    // and bumps streamAttempt to re-resolve the stream.
-    if (state.loadedTrack && audio && audio.src === "") {
-      dispatch({ type: "RETRY_STREAM" });
-      return;
-    }
-    // A previous stream attempt failed (SET_ERROR) — the loadedTrack is the
-    // SAME so `loadedTrack` in the effect deps won't change. Bump the retry
-    // nonce to force the effect to re-resolve the stream, and mark playing so
-    // the gesture-driven play() in the effect actually starts audio.
-    if (state.error && state.loadedTrack) {
+    // If nothing is bound to <audio> yet (e.g. deferred queue restore, or
+    // paused queue removal), or the previous attempt errored, dispatch
+    // RETRY_STREAM to preserve the queue, mark playing:true, and resolve now.
+    if (
+      s.loadedTrack &&
+      (s.error || !audio || !audio.hasAttribute("src") || boundTrackRef.current !== s.loadedTrack)
+    ) {
       dispatch({ type: "RETRY_STREAM" });
       return;
     }
     dispatch({ type: "TOGGLE_PLAY" });
-  }, [state.loadedTrack, state.error]);
+  }, []);
 
   const seek = useCallback((seconds: number) => {
     const audio = audioRef.current;
