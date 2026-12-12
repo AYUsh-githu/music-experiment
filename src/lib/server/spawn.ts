@@ -62,6 +62,8 @@ export interface RunYtDlpOptions {
   maxBufferBytes?: number;
   /** Arbitrary argv elements passed verbatim to yt-dlp (injection-safe). */
   args?: string[];
+  /** Optional cancellation signal (e.g. losing a hedged stream race). */
+  signal?: AbortSignal;
 }
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -152,14 +154,65 @@ function normalizeExitCode(err: NodeJS.ErrnoException): number | null {
  * spawn error is normalized into a resolved `SpawnResult` with `code: null`.
  */
 export async function runYtDlp(opts: RunYtDlpOptions = {}): Promise<SpawnResult> {
+  if (opts.signal?.aborted) {
+    return {
+      stdout: "",
+      stderr: "yt-dlp aborted",
+      code: null,
+      timedOut: false,
+      spawnError: "ABORT_ERR",
+    };
+  }
+
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBuffer = Math.max(opts.maxBufferBytes ?? 0, FLOOR_BUFFER);
   const args = [...getBaseYtDlpArgs(), ...(opts.args ?? [])];
 
   return new Promise<SpawnResult>((resolve) => {
+    let settled = false;
+    let child: ReturnType<typeof execFile> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (opts.signal) {
+        opts.signal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    const finish = (res: SpawnResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      try {
+        child?.kill();
+      } catch {
+        // Ignore kill failures if process already exited.
+      }
+      finish({
+        stdout: "",
+        stderr: "yt-dlp aborted",
+        code: null,
+        timedOut: false,
+        spawnError: "ABORT_ERR",
+      });
+    };
+
+    if (opts.signal) {
+      opts.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
     // execFile: no shell. `args` is the argv array — each element stays one
     // token no matter how hostile its content is. No `--` needs quoting.
-    const child = execFile(
+    child = execFile(
       // The binary is chosen at RUNTIME (YTDLP_PATH env → repo `bin/` → PATH),
       // so the bundler cannot know it. Without this hint Turbopack treats the
       // dynamic path as a filesystem dependency and traces the ENTIRE project
@@ -177,7 +230,7 @@ export async function runYtDlp(opts: RunYtDlpOptions = {}): Promise<SpawnResult>
         if (err) {
           const errno = err as NodeJS.ErrnoException;
           const spawnError = typeof errno.code === "string" ? errno.code : undefined;
-          resolve({
+          finish({
             stdout,
             stderr,
             code: normalizeExitCode(errno),
@@ -186,18 +239,21 @@ export async function runYtDlp(opts: RunYtDlpOptions = {}): Promise<SpawnResult>
           });
           return;
         }
-        resolve({ stdout, stderr, code: 0, timedOut: false });
+        finish({ stdout, stderr, code: 0, timedOut: false });
       },
     );
 
     // Wall-clock timeout: if the child hasn't exited in time, kill it and
     // report `timedOut` so callers can distinguish our kill from a real exit.
-    const timer = setTimeout(() => {
-      child.kill();
-      resolve({ stdout: "", stderr: "yt-dlp timed out", code: null, timedOut: true });
+    timer = setTimeout(() => {
+      try {
+        child?.kill();
+      } catch {
+        // Ignore kill errors.
+      }
+      finish({ stdout: "", stderr: "yt-dlp timed out", code: null, timedOut: true });
     }, timeoutMs);
     // Clear the timer once the process settles so we never fire on a done run.
-    // A later resolve (from the settle callback) is a no-op — first wins.
-    child.on("close", () => clearTimeout(timer));
+    child.on("close", cleanup);
   });
 }

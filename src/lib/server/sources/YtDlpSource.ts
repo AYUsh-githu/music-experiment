@@ -66,26 +66,45 @@ const EXPIRES_SEC = 6 * 3600;
  * does not export its private Semaphore) lets us cap concurrent yt-dlp spawns
  * independently of the iTunes throttle.
  */
+interface SemaphoreWaiter {
+  wake: (acquired: boolean) => void;
+  cancel?: () => void;
+}
+
 class Semaphore {
   private active = 0;
-  private readonly queue: Array<() => void> = [];
+  private readonly queue: SemaphoreWaiter[] = [];
 
-  acquire(): Promise<void> {
+  acquire(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
     if (this.active < CONCURRENCY) {
       this.active++;
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
-    return new Promise<void>((resolve) => {
-      this.queue.push(resolve);
+    return new Promise<boolean>((resolve) => {
+      const waiter: SemaphoreWaiter = { wake: resolve };
+      if (signal) {
+        const onAbort = () => {
+          const idx = this.queue.indexOf(waiter);
+          if (idx !== -1) {
+            this.queue.splice(idx, 1);
+            resolve(false);
+          }
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        waiter.cancel = () => signal.removeEventListener("abort", onAbort);
+      }
+      this.queue.push(waiter);
     });
   }
 
   release(): void {
     const next = this.queue.shift();
     if (next) {
+      next.cancel?.();
       // Hand the counted slot directly to the next waiter without decrementing
       // `active`, preventing concurrent arrivals from exceeding CONCURRENCY.
-      next();
+      next.wake(true);
       return;
     }
     this.active--;
@@ -269,12 +288,30 @@ export class YtDlpSource {
    * + timeout handling, so concurrency stays at 2 across the whole engine.
    * Never throws for normal failures — returns the raw SpawnResult.
    */
-  private async run(args: string[], timeoutMs: number) {
+  private async run(args: string[], timeoutMs: number, signal?: AbortSignal) {
     const { slot } = getYtDlpState();
-    await slot.acquire();
+    const acquired = await slot.acquire(signal);
+    if (!acquired) {
+      return {
+        stdout: "",
+        stderr: "yt-dlp aborted",
+        code: null,
+        timedOut: false,
+        spawnError: "ABORT_ERR",
+      };
+    }
     try {
+      if (signal?.aborted) {
+        return {
+          stdout: "",
+          stderr: "yt-dlp aborted",
+          code: null,
+          timedOut: false,
+          spawnError: "ABORT_ERR",
+        };
+      }
       bumpCounter("ytdlpSpawns");
-      return await runYtDlp({ args, timeoutMs });
+      return await runYtDlp({ args, timeoutMs, signal });
     } finally {
       slot.release();
     }
@@ -388,7 +425,10 @@ export class YtDlpSource {
    * empty `url` and `source: 'ytdlp'` so the caller can distinguish "engine
    * answered but produced nothing" from "engine crashed", and fail over.
    */
-  async getStream(videoId: string): Promise<YtDlpStreamResult> {
+  async getStream(
+    videoId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<YtDlpStreamResult> {
     // Reject anything that isn't a real youtube id BEFORE reaching yt-dlp.
     if (!isSafeVideoId(videoId)) {
       const failure: YtDlpFailure = {
@@ -401,6 +441,16 @@ export class YtDlpSource {
         `[ytdlp] extract failed id=invalid kind=${failure.kind} exit=null ms=0 detail=${failure.detail}`,
       );
       return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
+    }
+
+    if (opts?.signal?.aborted) {
+      return {
+        url: "",
+        format: "",
+        expiresSec: 0,
+        source: "ytdlp",
+        failure: { kind: "unknown", exitCode: null, timedOut: false, detail: "aborted" },
+      };
     }
 
     const { urlCache } = getYtDlpState();
@@ -429,8 +479,19 @@ export class YtDlpSource {
             "--simulate",
           ],
           SPAWN_TIMEOUT_MS,
+          opts?.signal,
         );
         const elapsed = Date.now() - startMs;
+
+        if (spawn.spawnError === "ABORT_ERR") {
+          return {
+            url: "",
+            format: "",
+            expiresSec: 0,
+            source: "ytdlp",
+            failure: { kind: "unknown", exitCode: null, timedOut: false, detail: "aborted" },
+          };
+        }
 
         if (spawn.timedOut || spawn.code !== 0) {
           const failure = classifyYtDlpFailure(spawn);

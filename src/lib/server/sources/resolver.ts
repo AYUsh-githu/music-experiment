@@ -23,6 +23,27 @@ import { bumpCounter, recordResolution } from "@/lib/server/telemetry";
 import type { StreamAttempt, StreamSourceId, Track } from "@/lib/types";
 import type { ServiceError } from "@/lib/server/sources/types";
 
+/** Ordered failover strategy for resolving YouTube-backed audio streams. */
+export type StreamStrategy = "ytdlp-first" | "youtube-first" | "hedged";
+
+/**
+ * Default strategy chosen from Task 4 benchmark (`scripts/bench-sources.ts`, 15 tracks):
+ *   - youtube: 15/15 (100.0%), median 450ms, p90 876ms (< 2000ms)
+ *   - ytdlp:   6/15  (40.0% < 80% threshold -> fallback-only), median 12013ms, p90 13209ms
+ * By the decision rule, youtubei.js is primary with yt-dlp behind it (`youtube-first`).
+ * When `STREAM_STRATEGY=hedged`, hedging fires at max(800ms, 1.2 * 450ms) = 800ms.
+ */
+const DEFAULT_STREAM_STRATEGY: StreamStrategy = "youtube-first";
+const HEDGE_DELAY_MS = 800;
+
+export function getStreamStrategy(): StreamStrategy {
+  const raw = (process.env.STREAM_STRATEGY ?? "").trim().toLowerCase();
+  if (raw === "ytdlp-first" || raw === "youtube-first" || raw === "hedged") {
+    return raw;
+  }
+  return DEFAULT_STREAM_STRATEGY;
+}
+
 /** Single shared instances — never recreate per request (reuse caches + Innertube). */
 export const sources: {
   youtube: YouTubeSource;
@@ -177,12 +198,167 @@ function extractFailureInfo(
 
 function formatTrail(attempts: StreamAttempt[]): string {
   return attempts
-    .map((a) =>
-      a.outcome === "fail" && a.kind
-        ? `${a.source}:${a.outcome}(${a.kind})`
-        : `${a.source}:${a.outcome}`,
-    )
+    .map((a) => (a.kind ? `${a.source}:${a.outcome}(${a.kind})` : `${a.source}:${a.outcome}`))
     .join(" ");
+}
+
+interface EngineAttemptResult {
+  resolved?: ResolvedStream;
+  attempt: StreamAttempt;
+}
+
+async function tryYtDlp(track: Track, signal?: AbortSignal): Promise<EngineAttemptResult> {
+  const t0 = Date.now();
+  try {
+    const yd =
+      track.videoId && /^[A-Za-z0-9_-]{6,32}$/.test(track.videoId)
+        ? await sources.ytdlp.getStream(track.videoId, signal ? { signal } : undefined)
+        : await sources.ytdlp.resolveStreamFor(track);
+    const ms = Date.now() - t0;
+    if (yd.url) {
+      return {
+        resolved: { ...yd, source: "ytdlp" },
+        attempt: { source: "ytdlp", outcome: "ok", ms },
+      };
+    }
+    return {
+      attempt: {
+        source: "ytdlp",
+        outcome: "fail",
+        ms,
+        kind: yd.failure?.kind ?? "unknown",
+        ...(yd.failure?.detail ? { detail: yd.failure.detail } : {}),
+      },
+    };
+  } catch (err) {
+    const ms = Date.now() - t0;
+    const info = extractFailureInfo(err, "unknown");
+    return { attempt: { source: "ytdlp", outcome: "fail", ms, ...info } };
+  }
+}
+
+async function tryYoutube(track: Track, quality: "best" | "low"): Promise<EngineAttemptResult> {
+  const t0 = Date.now();
+  try {
+    const yt = await sources.youtube.getStream(track.videoId || "", { quality });
+    const ms = Date.now() - t0;
+    // Defensive: only trust it if a real URL came back.
+    if (yt.url) {
+      return {
+        resolved: { ...yt, source: "youtube" },
+        attempt: { source: "youtube", outcome: "ok", ms },
+      };
+    }
+    return {
+      attempt: {
+        source: "youtube",
+        outcome: "fail",
+        ms,
+        kind: "STREAM_UNAVAILABLE",
+        detail: "empty stream url",
+      },
+    };
+  } catch (err) {
+    const ms = Date.now() - t0;
+    const info = extractFailureInfo(err, "STREAM_UNAVAILABLE");
+    return { attempt: { source: "youtube", outcome: "fail", ms, ...info } };
+  }
+}
+
+/**
+ * Hedged race: start primary (`youtube`), wait `HEDGE_DELAY_MS`; if still pending,
+ * start `ytdlp` in parallel. First real success wins, loser is cancelled/ignored
+ * and recorded as `skipped(lost_race)`.
+ */
+async function resolveHedgedPrimary(
+  track: Track,
+  quality: "best" | "low",
+  attempts: StreamAttempt[],
+): Promise<ResolvedStream | undefined> {
+  const priStart = Date.now();
+  const pPrimary = tryYoutube(track, quality);
+
+  const raceResult = await new Promise<
+    { kind: "primary"; res: EngineAttemptResult } | { kind: "timeout" }
+  >((resolve) => {
+    const timer = setTimeout(() => resolve({ kind: "timeout" }), HEDGE_DELAY_MS);
+    pPrimary.then((res) => {
+      clearTimeout(timer);
+      resolve({ kind: "primary", res });
+    });
+  });
+
+  if (raceResult.kind === "primary") {
+    attempts.push(raceResult.res.attempt);
+    if (raceResult.res.resolved) return raceResult.res.resolved;
+    const sec = await tryYtDlp(track);
+    attempts.push(sec.attempt);
+    return sec.resolved;
+  }
+
+  // Primary did not finish within HEDGE_DELAY_MS → start secondary in parallel.
+  bumpCounter("hedgeStarted");
+  const ac = new AbortController();
+  const secStart = Date.now();
+  const pSecondary = tryYtDlp(track, ac.signal);
+
+  return new Promise<ResolvedStream | undefined>((resolve) => {
+    let winner: "youtube" | "ytdlp" | null = null;
+    let priDone: EngineAttemptResult | null = null;
+    let secDone: EngineAttemptResult | null = null;
+
+    const finalizeFailIfBothDone = () => {
+      if (winner || !priDone || !secDone) return;
+      attempts.push(priDone.attempt, secDone.attempt);
+      resolve(undefined);
+    };
+
+    pPrimary.then((res) => {
+      priDone = res;
+      if (winner) return;
+      if (res.resolved) {
+        winner = "youtube";
+        ac.abort();
+        attempts.push(res.attempt);
+        if (secDone) {
+          attempts.push(secDone.attempt);
+        } else {
+          attempts.push({
+            source: "ytdlp",
+            outcome: "skipped",
+            ms: Date.now() - secStart,
+            kind: "lost_race",
+          });
+        }
+        resolve(res.resolved);
+        return;
+      }
+      finalizeFailIfBothDone();
+    });
+
+    pSecondary.then((res) => {
+      secDone = res;
+      if (winner) return;
+      if (res.resolved) {
+        winner = "ytdlp";
+        bumpCounter("hedgeWon");
+        if (priDone) {
+          attempts.push(priDone.attempt);
+        } else {
+          attempts.push({
+            source: "youtube",
+            outcome: "skipped",
+            ms: Date.now() - priStart,
+            kind: "lost_race",
+          });
+        }
+        attempts.push(res.attempt);
+        resolve(res.resolved);
+        return;
+      }
+      finalizeFailIfBothDone();
+    });
+  });
 }
 
 export async function resolveStream(
@@ -246,57 +422,30 @@ async function resolveStreamLeader(
   const attempts: StreamAttempt[] = [];
   let resolved: ResolvedStream | undefined;
 
-  // New PRIMARY: yt-dlp keyless extraction. Cheap when we already have the
-  // videoId; meta-search fallback otherwise. Empty url ⇔ extraction failed → next.
-  {
-    const t0 = Date.now();
-    try {
-      const yd =
-        track.videoId && /^[A-Za-z0-9_-]{6,32}$/.test(track.videoId)
-          ? await sources.ytdlp.getStream(track.videoId)
-          : await sources.ytdlp.resolveStreamFor(track);
-      const ms = Date.now() - t0;
-      if (yd.url) {
-        resolved = { ...yd, source: "ytdlp" };
-        attempts.push({ source: "ytdlp", outcome: "ok", ms });
-      } else {
-        attempts.push({
-          source: "ytdlp",
-          outcome: "fail",
-          ms,
-          kind: yd.failure?.kind ?? "unknown",
-          ...(yd.failure?.detail ? { detail: yd.failure.detail } : {}),
-        });
-      }
-    } catch (err) {
-      const ms = Date.now() - t0;
-      const info = extractFailureInfo(err, "unknown");
-      attempts.push({ source: "ytdlp", outcome: "fail", ms, ...info });
-    }
-  }
+  const strategy = getStreamStrategy();
 
-  if (!resolved) {
-    const t0 = Date.now();
-    try {
-      const yt = await sources.youtube.getStream(track.videoId || "", { quality });
-      const ms = Date.now() - t0;
-      // Defensive: only trust it if a real URL came back.
-      if (yt.url) {
-        resolved = { ...yt, source: "youtube" };
-        attempts.push({ source: "youtube", outcome: "ok", ms });
-      } else {
-        attempts.push({
-          source: "youtube",
-          outcome: "fail",
-          ms,
-          kind: "STREAM_UNAVAILABLE",
-          detail: "empty stream url",
-        });
-      }
-    } catch (err) {
-      const ms = Date.now() - t0;
-      const info = extractFailureInfo(err, "STREAM_UNAVAILABLE");
-      attempts.push({ source: "youtube", outcome: "fail", ms, ...info });
+  if (strategy === "ytdlp-first") {
+    const first = await tryYtDlp(track);
+    attempts.push(first.attempt);
+    if (first.resolved) {
+      resolved = first.resolved;
+    } else {
+      const second = await tryYoutube(track, quality);
+      attempts.push(second.attempt);
+      if (second.resolved) resolved = second.resolved;
+    }
+  } else if (strategy === "hedged") {
+    resolved = await resolveHedgedPrimary(track, quality, attempts);
+  } else {
+    // Default (`youtube-first`, data-driven): youtubei.js primary → yt-dlp fallback.
+    const first = await tryYoutube(track, quality);
+    attempts.push(first.attempt);
+    if (first.resolved) {
+      resolved = first.resolved;
+    } else {
+      const second = await tryYtDlp(track);
+      attempts.push(second.attempt);
+      if (second.resolved) resolved = second.resolved;
     }
   }
 
