@@ -32,6 +32,7 @@
 import { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { usePlayer } from "@/lib/client/PlayerContext";
+import { usePlayerProgress } from "@/lib/client/progressStore";
 import { useLyrics } from "@/lib/client/LyricsProvider";
 import { activeIndexFor } from "@/components/lyrics/LyricsPanel";
 import { DUR, EASE } from "@/lib/client/motion";
@@ -51,7 +52,8 @@ export default function RailLyrics({ open, onClose, onOpenFull }: RailLyricsProp
   // `next` is an EXISTING player action, reused verbatim: the footer below
   // offers "next track" rather than jumping back to seek 0, because the rail
   // shows the words, not the progress — there is nothing to restart.
-  const { currentTrack, progress, playing, nowPlayingOpen, next } = usePlayer();
+  const { currentTrack, playing, nowPlayingOpen, next } = usePlayer();
+  const progress = usePlayerProgress();
   const { synced, loading } = useLyrics();
   const reduced = usePrefersReducedMotion();
   // The list scroller, so the active line can be kept in view.

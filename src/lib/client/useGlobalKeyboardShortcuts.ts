@@ -41,6 +41,7 @@
 
 import { useEffect, useRef } from "react";
 import { usePlayer } from "./PlayerContext";
+import { getProgress } from "./progressStore";
 
 /** Seconds jumped per arrow / J / L press. */
 const SEEK_STEP = 10;
@@ -107,7 +108,6 @@ function spaceBelongsToTarget(target: EventTarget | null): boolean {
 /** Binds window-level keydown handlers to the global player. Renders nothing. */
 export function useGlobalKeyboardShortcuts(): void {
   const {
-    progress,
     duration,
     volume,
     togglePlay,
@@ -118,30 +118,21 @@ export function useGlobalKeyboardShortcuts(): void {
     toggleRepeat,
   } = usePlayer();
 
-  // Mirror the fast-changing playback values into refs so the window listener
-  // can be bound ONCE. progress/duration update on every audio timeupdate
-  // (~4x/sec); putting them in the deps would tear the listener down and
-  // re-add it continuously, leaving a momentary window where a keystroke could
-  // be missed.
-  //
-  // WHY an effect (not a render-time write): React forbids mutating a ref during
-  // render (react-hooks/refs). Updating it after every render keeps the keydown
-  // listener — which only ever fires post-effect — reading the latest value.
-  const progressRef = useRef(progress);
+  // Mirror fast-changing volume/duration into refs so the window listener can
+  // stay bound ONCE. Progress is read imperatively via getProgress() on keypress.
   const durationRef = useRef(duration);
   const volumeRef = useRef(volume);
   useEffect(() => {
-    progressRef.current = progress;
     durationRef.current = duration;
     volumeRef.current = volume;
   });
 
   useEffect(() => {
     // Shared forward/backward seek helpers (clamped to [0, duration]).
-    const seekBack = () => seek(Math.max(0, progressRef.current - SEEK_STEP));
+    const seekBack = () => seek(Math.max(0, getProgress() - SEEK_STEP));
     const seekForward = () => {
       const upper = durationRef.current > 0 ? durationRef.current : Number.POSITIVE_INFINITY;
-      seek(Math.min(progressRef.current + SEEK_STEP, upper));
+      seek(Math.min(getProgress() + SEEK_STEP, upper));
     };
     const volumeUp = () => setVolume(Math.min(1, volumeRef.current + VOLUME_STEP));
     const volumeDown = () => setVolume(Math.max(0, volumeRef.current - VOLUME_STEP));

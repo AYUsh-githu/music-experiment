@@ -165,6 +165,41 @@ export async function isFavorite(track: Track): Promise<boolean> {
   });
 }
 
+/** Custom window event fired whenever IndexedDB favorites mutate (carries only ids/flags). */
+export const FAVORITES_UPDATED_EVENT = "sonic:favorites-updated";
+
+export type FavoritesUpdatedDetail =
+  | { trackId: string; favorited: boolean }
+  | { cleared: true };
+
+const FAVORITES_CHANNEL_NAME = "sonic:favorites";
+
+function announceFavoritesUpdated(detail: FavoritesUpdatedDetail): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new CustomEvent<FavoritesUpdatedDetail>(FAVORITES_UPDATED_EVENT, { detail }));
+  } catch {
+    // Ignore environments lacking CustomEvent.
+  }
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel(FAVORITES_CHANNEL_NAME);
+      ch.postMessage(detail);
+      ch.close();
+    }
+  } catch {
+    // BroadcastChannel is best-effort for multi-tab sync.
+  }
+}
+
+/** Return all favorited track IDs in a single IndexedDB getAllKeys read. */
+export async function getFavoriteIds(): Promise<string[]> {
+  return run([], async (db) => {
+    const keys = await db.getAllKeys("favorites");
+    return keys.map((k) => String(k));
+  });
+}
+
 /** Toggle a favorite. Returns the NEW state (true when now favorited). */
 export async function toggleFavorite(track: Track): Promise<boolean> {
   return run(false, async (db) => {
@@ -177,10 +212,12 @@ export async function toggleFavorite(track: Track): Promise<boolean> {
     if (exists) {
       await store.delete(track.id);
       await tx.done;
+      announceFavoritesUpdated({ trackId: track.id, favorited: false });
       return false;
     }
     await store.put(toPersisted(track));
     await tx.done;
+    announceFavoritesUpdated({ trackId: track.id, favorited: true });
     return true;
   });
 }
@@ -365,6 +402,7 @@ export async function removeFromPlaylist(playlistId: string, trackId: string): P
 export async function clearFavorites(): Promise<void> {
   await run(undefined as unknown as void, async (db) => {
     await db.clear("favorites");
+    announceFavoritesUpdated({ cleared: true });
   });
 }
 
@@ -394,5 +432,6 @@ export async function clearLibrary(): Promise<void> {
     const tx = db.transaction(["favorites", "history", "playlists"], "readwrite");
     await Promise.all([tx.objectStore("favorites").clear(), tx.objectStore("history").clear(), tx.objectStore("playlists").clear()]);
     await tx.done;
+    announceFavoritesUpdated({ cleared: true });
   });
 }

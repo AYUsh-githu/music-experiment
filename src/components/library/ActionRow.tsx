@@ -23,7 +23,8 @@
  */
 import { useRef } from "react";
 import type { Track } from "@/lib/types";
-import { usePlayer } from "@/lib/client/PlayerContext";
+import { usePlayerActions } from "@/lib/client/PlayerContext";
+import { useIsCurrentTrack, useIsTrackPlaying } from "@/lib/client/playState";
 import { useCanHover } from "@/hooks/useCanHover";
 import Artwork from "@/components/track/Artwork";
 import FavoriteButton from "@/components/track/FavoriteButton";
@@ -104,9 +105,9 @@ export function ActionRow({
       the store the moment a heart changes, instead of showing a stale figure. */
   onFavoriteToggled?: (isFavorite: boolean) => void;
 }) {
-  const { currentTrack, playing, togglePlay } = usePlayer();
-  const isCurrent = currentTrack?.id === track.id;
-  const isPlayingCurrent = isCurrent && playing;
+  const { togglePlay } = usePlayerActions();
+  const isCurrent = useIsCurrentTrack(track.id);
+  const isPlayingCurrent = useIsTrackPlaying(track.id);
   const canHover = useCanHover();
   // Long-press / right-click surface for the shared track menu (F8).
   const surfaceRef = useRef<HTMLDivElement | null>(null);

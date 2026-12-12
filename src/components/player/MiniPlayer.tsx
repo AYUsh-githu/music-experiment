@@ -20,6 +20,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import { usePlayer } from "@/lib/client/PlayerContext";
+import { usePlayerProgress } from "@/lib/client/progressStore";
 import Artwork from "@/components/track/Artwork";
 import Marquee from "@/components/ui/Marquee";
 import ProgressBar from "./ProgressBar";
@@ -90,7 +91,6 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
     playQueue,
     currentTrack,
     playing,
-    progress,
     duration,
     error,
     isPreview,
@@ -109,6 +109,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
     setVolume,
     toggleMute,
   } = usePlayer();
+  const progress = usePlayerProgress();
 
   // Overflow "more" menu open state (repeat + shuffle live here).
   const [moreOpen, setMoreOpen] = useState(false);

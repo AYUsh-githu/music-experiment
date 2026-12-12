@@ -20,7 +20,13 @@ import Link from "next/link";
 import type { Track } from "@/lib/types";
 import { getHistoryWithTimestamps } from "@/lib/client/db";
 import { requestPlay, requestPlayQueue } from "@/lib/client/playerBridge";
-import { usePlayer, LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
+import {
+  usePlayer,
+  usePlayerActions,
+  LIBRARY_UPDATED_EVENT,
+} from "@/lib/client/PlayerContext";
+import { usePlayerProgress } from "@/lib/client/progressStore";
+import { useIsCurrentTrack, useIsTrackPlaying } from "@/lib/client/playState";
 import { fetchTrendingShared, getCachedTrending, isTrendingCacheStale } from "@/hooks/useTrending";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import Artwork from "@/components/track/Artwork";
@@ -112,9 +118,10 @@ function HomeTrackTile({
   index: number;
   onPlay: (track: Track, index: number) => void;
 }) {
-  const { currentTrack, playing, togglePlay } = usePlayer();
+  const { togglePlay } = usePlayerActions();
+  const isCurrent = useIsCurrentTrack(track.id);
+  const isPlayingCurrent = useIsTrackPlaying(track.id);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
-  const isCurrent = currentTrack?.id === track.id;
 
   const play = () => {
     if (isCurrent) togglePlay();
@@ -136,7 +143,7 @@ function HomeTrackTile({
       <button
         type="button"
         onClick={play}
-        aria-label={isCurrent && playing ? `Pause ${track.title}` : `Play ${track.title} by ${track.artist}`}
+        aria-label={isPlayingCurrent ? `Pause ${track.title}` : `Play ${track.title} by ${track.artist}`}
         className="relative block aspect-[1.12/1] w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
       >
         <Artwork track={track} size="h-full w-full rounded-none" />
@@ -147,7 +154,7 @@ function HomeTrackTile({
             <span className="mt-0.5 block truncate text-[10px] text-white/75 sm:text-[11px]">{track.artist}</span>
           </span>
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/80 text-slate-950 shadow-lg transition-transform group-hover:scale-105">
-            {isCurrent && playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+            {isPlayingCurrent ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </span>
         </span>
       </button>
@@ -164,13 +171,14 @@ function RecentTrack({
   meta?: string | null;
   onPlay: (track: Track) => void;
 }) {
-  const { currentTrack, playing, togglePlay } = usePlayer();
-  const isCurrent = currentTrack?.id === track.id;
+  const { togglePlay } = usePlayerActions();
+  const isCurrent = useIsCurrentTrack(track.id);
+  const isPlayingCurrent = useIsTrackPlaying(track.id);
   return (
     <button
       type="button"
       onClick={() => (isCurrent ? togglePlay() : onPlay(track))}
-      aria-label={isCurrent && playing ? `Pause ${track.title}` : `Play ${track.title} by ${track.artist}`}
+      aria-label={isPlayingCurrent ? `Pause ${track.title}` : `Play ${track.title} by ${track.artist}`}
       className="group flex min-w-0 flex-col items-start gap-2 rounded-xl p-1 text-left transition-colors hover:bg-surface/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
     >
       <span className="relative aspect-square w-full overflow-hidden rounded-full bg-surface-2 ring-1 ring-border transition-transform group-hover:scale-[1.04]">
@@ -181,6 +189,23 @@ function RecentTrack({
       <span className="-mt-2 w-full truncate text-[11px] text-muted">{track.artist}</span>
       {meta && <span className="-mt-2 w-full truncate text-[10px] text-muted/75">{meta}</span>}
     </button>
+  );
+}
+
+function ContinuePlaybackBar({
+  duration,
+  onSeek,
+}: {
+  duration: number;
+  onSeek: (seconds: number) => void;
+}) {
+  const progress = usePlayerProgress();
+  const progressPercent = duration > 0 ? Math.min(100, (progress / duration) * 100) : 0;
+  return (
+    <>
+      <p className="mt-3 text-[11px] text-muted">{Math.round(progressPercent)}% played</p>
+      <ProgressBar progress={progress} duration={duration} onSeek={onSeek} variant="compact" />
+    </>
   );
 }
 
@@ -205,7 +230,7 @@ export default function HomeView() {
   const [retryKey, setRetryKey] = useState(0);
 
   // The currently-playing track drives a "recently played" refresh (defect 9).
-  const { currentTrack, playing, progress, duration, togglePlay, seek } = usePlayer();
+  const { currentTrack, playing, duration, togglePlay, seek } = usePlayer();
 
   /* Fetch the trending shelf via shared client cache (and again on retry). */
   useEffect(() => {
@@ -322,8 +347,6 @@ export default function HomeView() {
   const continueTrack = currentTrack ?? history[0]?.track ?? trending[0] ?? null;
   const continueIsCurrent = !!continueTrack && currentTrack?.id === continueTrack.id;
   const continueDuration = continueIsCurrent ? duration || continueTrack?.duration || 0 : continueTrack?.duration ?? 0;
-  const continueProgress = continueIsCurrent ? progress : 0;
-  const progressPercent = continueDuration > 0 ? Math.min(100, (continueProgress / continueDuration) * 100) : 0;
   const mainPlay = () => {
     if (!featuredTrack) return;
     if (currentTrack?.id === featuredTrack.id) togglePlay();
@@ -442,8 +465,11 @@ export default function HomeView() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold text-text">{continueTrack.title}</p>
                     <p className="truncate text-xs text-muted">{continueTrack.artist}</p>
-                    <p className="mt-3 text-[11px] text-muted">{continueIsCurrent ? `${Math.round(progressPercent)}% played` : "Ready when you are"}</p>
-                    {continueIsCurrent && <ProgressBar progress={continueProgress} duration={continueDuration} onSeek={seek} variant="compact" />}
+                    {continueIsCurrent ? (
+                      <ContinuePlaybackBar duration={continueDuration} onSeek={seek} />
+                    ) : (
+                      <p className="mt-3 text-[11px] text-muted">Ready when you are</p>
+                    )}
                   </div>
                   <button
                     type="button"

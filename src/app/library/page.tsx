@@ -28,6 +28,7 @@ import {
   addToPlaylist,
   removeFromPlaylist,
   toggleFavorite,
+  FAVORITES_UPDATED_EVENT,
 } from "@/lib/client/db";
 import type { Playlist } from "@/lib/client/db";
 import TrackRow from "@/components/track/TrackRow";
@@ -365,10 +366,12 @@ export default function LibraryPage() {
     };
     window.addEventListener("focus", revalidate);
     window.addEventListener(LIBRARY_UPDATED_EVENT, revalidate);
+    window.addEventListener(FAVORITES_UPDATED_EVENT, revalidate);
     window.addEventListener("storage", onStorage);
     return () => {
       window.removeEventListener("focus", revalidate);
       window.removeEventListener(LIBRARY_UPDATED_EVENT, revalidate);
+      window.removeEventListener(FAVORITES_UPDATED_EVENT, revalidate);
       window.removeEventListener("storage", onStorage);
     };
   }, [loadFavorites, loadPlaylists, loadHistory]);

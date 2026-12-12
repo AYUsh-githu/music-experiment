@@ -113,6 +113,40 @@ export function useNowPlaying(): NowPlayingSummary | null {
   );
 }
 
+function subscribePlayAndTrack(listener: () => void): () => void {
+  listeners.add(listener);
+  nowPlayingListeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    nowPlayingListeners.delete(listener);
+  };
+}
+
+/**
+ * Primitive row selector: true only when `trackId` matches the loaded track.
+ * Components re-render ONLY when their own boolean flips (never on unrelated
+ * track changes, progress ticks, or volume changes).
+ */
+export function useIsCurrentTrack(trackId: string): boolean {
+  return useSyncExternalStore(
+    subscribeNowPlaying,
+    () => (trackId ? nowPlaying?.id === trackId : false),
+    getServerSnapshot,
+  );
+}
+
+/**
+ * Primitive row selector: true only when `trackId` is current AND playing.
+ * Re-renders ONLY when this row's own active-playing boolean flips.
+ */
+export function useIsTrackPlaying(trackId: string): boolean {
+  return useSyncExternalStore(
+    subscribePlayAndTrack,
+    () => (trackId ? playing && nowPlaying?.id === trackId : false),
+    getServerSnapshot,
+  );
+}
+
 /* ------------------------------------------------------------------------- *
  * Playback mode summary (Phase 8.5) — repeat + shuffle, outward.
  * ------------------------------------------------------------------------- */

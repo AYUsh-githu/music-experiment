@@ -36,7 +36,8 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Track } from "@/lib/types";
 import type { TrackWithMeta } from "@/components/home/TrackCardRow";
-import { usePlayer } from "@/lib/client/PlayerContext";
+import { usePlayerActions } from "@/lib/client/PlayerContext";
+import { useIsCurrentTrack, useIsTrackPlaying } from "@/lib/client/playState";
 import { useCanHover } from "@/hooks/useCanHover";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { DUR, EASE } from "@/lib/client/motion";
@@ -188,7 +189,9 @@ export default function JumpBackIn({ mostRecent, fallbackTrack, onPlay }: JumpBa
   const featured: TrackWithMeta | null = mostRecent ?? fallbackTrack ?? null;
   const isFallback = !mostRecent && !!fallbackTrack;
 
-  const { currentTrack, playing, togglePlay } = usePlayer();
+  const { togglePlay } = usePlayerActions();
+  const isCurrent = useIsCurrentTrack(featured?.id ?? "");
+  const isPlayingCurrent = useIsTrackPlaying(featured?.id ?? "");
   const canHover = useCanHover();
   const pageVisible = usePageVisible();
   // The extraction result is stored WITH the URL it belongs to. Storing the
@@ -201,8 +204,6 @@ export default function JumpBackIn({ mostRecent, fallbackTrack, onPlay }: JumpBa
     null,
   );
   const artwork = featured?.artwork ?? "";
-  const isCurrent = !!featured && currentTrack?.id === featured.id;
-  const isPlayingCurrent = isCurrent && playing;
 
   // One extraction per artwork URL change. A result that belongs to an older
   // URL is simply never read (see `tint`), so a late publish cannot bleed
@@ -325,9 +326,9 @@ export default function JumpBackIn({ mostRecent, fallbackTrack, onPlay }: JumpBa
                   for assistive tech. */}
               {isCurrent && (
                 <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-[var(--art-foot)] to-transparent px-3 pb-2 pt-6">
-                  <EqualizerBars playing={playing} bars={3} />
+                  <EqualizerBars playing={isPlayingCurrent} bars={3} />
                   <span className="text-[11px] font-medium text-[var(--art-scrim-text)]">
-                    {playing ? "Now playing" : "Paused"}
+                    {isPlayingCurrent ? "Now playing" : "Paused"}
                   </span>
                 </span>
               )}

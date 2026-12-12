@@ -23,11 +23,11 @@
  * so the burst's DOM is genuinely absent for those users, not merely
  * instant — a burst with a 0ms duration would still flash.
  */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import type { Track } from "@/lib/types";
-import { isFavorite, toggleFavorite } from "@/lib/client/db";
-import { usePlayer } from "@/lib/client/PlayerContext";
+import { toggleFavoriteInStore, useIsFavorite } from "@/lib/client/favoritesStore";
+import { useIsCurrentTrack } from "@/lib/client/playState";
 import { DUR, POP_TWEEN } from "@/lib/client/motion";
 import { useCanHover } from "@/hooks/useCanHover";
 import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
@@ -68,7 +68,7 @@ export default function FavoriteButton({
    */
   onToggled?: (isFavorite: boolean) => void;
 }) {
-  const [isFav, setIsFav] = useState(false);
+  const isFav = useIsFavorite(track.id);
   const [busy, setBusy] = useState(false);
   // Bumped on each successful "favorite on" so the burst re-keys and replays.
   // Set only from the click handler (a user event), never from an effect — and
@@ -76,66 +76,20 @@ export default function FavoriteButton({
   // of this subtree rather than a 0 ms animation.
   const [burstKey, setBurstKey] = useState(0);
   const canHover = useCanHover();
-  const { currentTrack } = usePlayer();
   // Artwork tint (§2.2): only the NOW-PLAYING track's cover color is known to
   // this context, so a filled heart picks it up only when this row IS that
-  // track. Every other row keeps the brand accent — tinting a row with an
-  // unrelated song's color would be wrong (and is exactly the trap of reading
-  // a global color from a per-row component).
+  // track. Every other row keeps the brand accent.
   const themeColor = useArtworkThemeColor();
-  const isCurrent = currentTrack?.id === track.id;
+  const isCurrent = useIsCurrentTrack(track.id);
   const heartColor = isCurrent ? themeColor : null;
-
-  useEffect(() => {
-    let cancelled = false;
-    // Load the stored state without blocking first paint; guard against a
-    // re-render/unmount racing the read (fast clicks across rows).
-    isFavorite(track)
-      .then((fav) => {
-        if (!cancelled) setIsFav(fav);
-      })
-      .catch(() => {
-        /* db layer is non-throwing by contract, but stay safe */
-        if (!cancelled) setIsFav(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [track]);
 
   async function handleClick() {
     if (busy) return; // ignore double-taps while a toggle is in flight
     setBusy(true);
-    // Snapshot the state this toggle was derived from. The write is NOT truly
-    // atomic from React's point of view: db.toggleFavorite reads the row inside
-    // its own transaction, while `isFav` here may still be waiting on the mount
-    // read (or the storage layer may have refused the write entirely — run()
-    // resolves its fallback instead of throwing). If the value that comes back
-    // disagrees with the one we showed the user, trusting it would leave the
-    // heart permanently out of step with IndexedDB. Trust it only when the two
-    // agree; otherwise re-read the authoritative row and settle on that.
-    const optimistic = !isFav;
     try {
-      const next = await toggleFavorite(track); // contract: returns NEW state
-      let settled = next;
-      if (next === optimistic) {
-        setIsFav(next);
-      } else {
-        // Disagreement → ask the db what the stored truth actually is.
-        const stored = await isFavorite(track).catch(() => next);
-        settled = stored;
-        setIsFav(stored);
-      }
-      // Tell the owner what the row really holds now, so anything derived from
-      // the same store (a count, a filter) can re-read it. Fired from the click
-      // handler, never from an effect.
-      onToggled?.(settled);
+      const next = await toggleFavoriteInStore(track); // dispatches sync store update
+      onToggled?.(next);
       if (next) {
-        // Fire the burst + one haptic tap only when ADDING to favorites (a
-        // removal is a quieter action and needs no celebration). The
-        // reduced-motion check happens HERE, in the event handler, so no effect
-        // has to seed render state and no particle DOM is ever created for a
-        // user who opted out of motion.
         if (!prefersReducedMotion()) setBurstKey((k) => k + 1);
         vibrateOnLike(canHover);
       }

@@ -37,7 +37,8 @@ import { useRef } from "react";
 import { motion } from "framer-motion";
 import type { Track } from "@/lib/types";
 import { SPRING_MORPH } from "@/lib/client/motion";
-import { usePlayer } from "@/lib/client/PlayerContext";
+import { usePlayerActions } from "@/lib/client/PlayerContext";
+import { useIsCurrentTrack, useIsTrackPlaying } from "@/lib/client/playState";
 import { useCanHover } from "@/hooks/useCanHover";
 import { useRipple } from "@/hooks/useRipple";
 import { useMagnetic, MAGNETIC_TRANSFORM } from "@/hooks/useMagnetic";
@@ -72,9 +73,9 @@ interface TrackCardProps {
 type TrackWithMeta = Track & { meta?: string | null };
 
 export default function TrackCard({ track, onPlay, featured = false, meta, destinationPrefix }: TrackCardProps) {
-  const { currentTrack, playing, togglePlay } = usePlayer();
-  const isCurrent = currentTrack?.id === track.id;
-  const isPlayingCurrent = isCurrent && playing;
+  const { togglePlay } = usePlayerActions();
+  const isCurrent = useIsCurrentTrack(track.id);
+  const isPlayingCurrent = useIsTrackPlaying(track.id);
   const canHover = useCanHover();
   // The layoutId this card claims, if its shelf declared a destination. Kept as
   // a plain const so the JSX below reads one binding, not a property chain.

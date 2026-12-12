@@ -30,7 +30,8 @@ import { useRef } from "react";
 import { motion } from "framer-motion";
 import type { Track } from "@/lib/types";
 import { SPRING_MORPH } from "@/lib/client/motion";
-import { usePlayer } from "@/lib/client/PlayerContext";
+import { usePlayerActions } from "@/lib/client/PlayerContext";
+import { useIsCurrentTrack, useIsTrackPlaying } from "@/lib/client/playState";
 import { useCanHover } from "@/hooks/useCanHover";
 import { useRipple } from "@/hooks/useRipple";
 import Artwork from "@/components/track/Artwork";
@@ -94,9 +95,9 @@ function PauseIcon() {
 }
 
 export default function TrackRow({ track, onPlay, index, meta, layoutId }: TrackRowProps) {
-  const { currentTrack, playing, togglePlay } = usePlayer();
-  const isCurrent = currentTrack?.id === track.id;
-  const isPlayingCurrent = isCurrent && playing;
+  const { togglePlay } = usePlayerActions();
+  const isCurrent = useIsCurrentTrack(track.id);
+  const isPlayingCurrent = useIsTrackPlaying(track.id);
   // Capability gate for hover-revealed controls (F3). `false` on the server and
   // on first client paint, so the controls start visible and are then only
   // hidden once we know the device truly hovers — never the other way round.
@@ -264,7 +265,7 @@ export default function TrackRow({ track, onPlay, index, meta, layoutId }: Track
       <button
         type="button"
         aria-label={isPlayingCurrent ? `Pause ${track.title}` : `Play ${track.title}`}
-        aria-pressed={isCurrent ? playing : undefined}
+        aria-pressed={isCurrent ? isPlayingCurrent : undefined}
         onClick={(e) => {
           // Row click already plays; the button stops the bubble so we don't
           // issue the play request twice for a single click.

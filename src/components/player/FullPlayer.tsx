@@ -18,9 +18,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePlayer } from "@/lib/client/PlayerContext";
+import { usePlayerProgress } from "@/lib/client/progressStore";
+import { useIsFavorite, toggleFavoriteInStore } from "@/lib/client/favoritesStore";
 import { useLyrics } from "@/lib/client/LyricsProvider";
 import { useFocusTrap } from "@/lib/client/useFocusTrap";
-import { isFavorite, toggleFavorite } from "@/lib/client/db";
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import AmbientNowPlaying from "@/components/ui/AmbientBackdrop";
 import ProgressBar from "./ProgressBar";
@@ -75,7 +76,6 @@ const DRAG_THRESHOLD = 96;
 export default function FullPlayer() {
   const {
     currentTrack,
-    progress,
     duration,
     playing,
     nowPlayingOpen,
@@ -94,6 +94,7 @@ export default function FullPlayer() {
     setVolume,
     toggleMute,
   } = usePlayer();
+  const progress = usePlayerProgress();
 
   /* --------------------- artwork expression (§3.2) --------------------- */
 
@@ -132,32 +133,18 @@ export default function FullPlayer() {
 
   /* ----------------------------- favorite ----------------------------- */
 
-  const [favorite, setFavorite] = useState(false);
+  const favorite = useIsFavorite(currentTrack?.id ?? "");
   // Vinyl mode: a presentation toggle only. It does not change playback, the
   // queue, or any persisted setting, so it resets to the cover on each open.
   const [vinyl, setVinyl] = useState(false);
   const [favoritePending, setFavoritePending] = useState(false);
   const audioVisualsEnabled = useAudioVisualsEnabled();
 
-  // Seed the heart from IndexedDB whenever the loaded track changes.
-  useEffect(() => {
-    if (!currentTrack || !nowPlayingOpen) return;
-    let cancelled = false;
-    // Wrapped: isFavorite resolves to a safe false in SSR / blocked environments.
-    isFavorite(currentTrack).then((val) => {
-      if (!cancelled) setFavorite(val);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentTrack, nowPlayingOpen]);
-
   const onToggleFavorite = useCallback(async () => {
     if (!currentTrack || favoritePending) return;
     setFavoritePending(true);
     try {
-      const nextVal = await toggleFavorite(currentTrack);
-      setFavorite(nextVal);
+      await toggleFavoriteInStore(currentTrack);
     } catch {
       // toggleFavorite never throws (db.ts run() falls back), but keep the
       // guard so a future contract drift can't leave the heart permanently locked.

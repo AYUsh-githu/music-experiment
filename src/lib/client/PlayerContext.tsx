@@ -34,6 +34,7 @@ import {
 import { recordPlay, getHistory } from "./db";
 import { useAppSettings } from "./settings";
 import { toast } from "./toast";
+import { getProgress, setProgress } from "./progressStore";
 
 /* -------------------------------------------------------------------------- */
 /* State & actions                                                            */
@@ -47,7 +48,6 @@ interface PlayerState {
   ready: boolean; // true once audio has started playing
   playing: boolean;
   duration: number; // seconds
-  progress: number; // seconds
   error: string | null;
   loadedTrack: Track | null; // the track currently bound to <audio> src
   /** Retry nonce: bumping it re-fires the stream-resolution effect after an
@@ -78,11 +78,9 @@ type PlayerAction =
   | { type: "CYCLE_REPEAT" }
   | { type: "TOGGLE_SHUFFLE" }
   | { type: "TOGGLE_PLAY" }
-  | { type: "SEEK"; seconds: number }
   | { type: "NEXT" }
   | { type: "PREV" }
   | { type: "RADIO_SEEDS"; seeds: Track[] }
-  | { type: "SET_PROGRESS"; progress: number }
   | { type: "SET_DURATION"; duration: number }
   | { type: "SET_READY" }
   | { type: "SET_ERROR"; message: string }
@@ -103,7 +101,6 @@ const initialState: PlayerState = {
   ready: false,
   playing: false,
   duration: 0,
-  progress: 0,
   error: null,
   loadedTrack: null,
   streamAttempt: 0,
@@ -231,7 +228,6 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         queue: [action.track],
         currentIndex: 0,
         loadedTrack: action.track,
-        progress: 0,
         duration: action.track.duration || 0,
         playing: true,
         ready: false,
@@ -250,7 +246,6 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         queue: action.tracks,
         currentIndex: action.index,
         loadedTrack: track,
-        progress: 0,
         duration: track ? track.duration || 0 : 0,
         playing: !!track,
         ready: false,
@@ -273,7 +268,6 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         currentIndex: action.currentIndex,
         loadedTrack: restored,
         duration: restored ? restored.duration || 0 : 0,
-        progress: 0,
         playing: false,
         ready: false,
         error: null,
@@ -318,7 +312,6 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
           duration: 0,
           playing: false,
           ready: false,
-          progress: 0,
         };
       }
       const ci = Math.min(state.currentIndex, q.length - 1);
@@ -329,7 +322,6 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         currentIndex: ci,
         loadedTrack: nextLoaded,
         duration: nextLoaded ? nextLoaded.duration || 0 : 0,
-        progress: 0,
         ready: false,
         playing: state.playing, // preserve play intent — removing the current track
         // must not force playback while paused (Bug #12).
@@ -370,11 +362,6 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
       return { ...state, playing: !state.playing };
     }
 
-    case "SEEK": {
-      const clamped = Math.min(Math.max(action.seconds, 0), state.duration || 0);
-      return { ...state, progress: clamped };
-    }
-
     case "NEXT": {
       const nextIndex = computeForwardIndex(
         state.currentIndex,
@@ -385,14 +372,13 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
       if (nextIndex === -1) {
         // Nothing after the end → stop, but keep the current track so the
         // MiniPlayer still has something to show.
-        return { ...state, playing: false, progress: 0 };
+        return { ...state, playing: false };
       }
       const nextTrack = state.queue[nextIndex];
       return {
         ...state,
         currentIndex: nextIndex,
         loadedTrack: nextTrack,
-        progress: 0,
         duration: nextTrack.duration || 0,
         ready: false,
         playing: true,
@@ -402,10 +388,6 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
 
     case "PREV": {
       if (state.queue.length === 0 || state.currentIndex < 0) return state;
-      // If we're past the first 3s, "previous" restarts the current track.
-      if (state.progress > 3) {
-        return { ...state, progress: 0 };
-      }
       let targetIdx: number;
       if (state.shuffle) {
         targetIdx = pickRandomIndex(state.currentIndex, state.queue.length);
@@ -422,7 +404,6 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         ...state,
         currentIndex: targetIdx,
         loadedTrack: track,
-        progress: 0,
         duration: track.duration || 0,
         ready: false,
         playing: true,
@@ -449,16 +430,12 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
         queue: q,
         currentIndex: firstSeedIndex,
         loadedTrack: firstSeed,
-        progress: 0,
         duration: firstSeed.duration || 0,
         ready: false,
         playing: true,
         error: null,
       };
     }
-
-    case "SET_PROGRESS":
-      return { ...state, progress: action.progress };
 
     case "SET_DURATION":
       return { ...state, duration: action.duration };
@@ -523,23 +500,7 @@ function reducer(state: PlayerState, action: PlayerAction): PlayerState {
 /* Context & hook                                                             */
 /* -------------------------------------------------------------------------- */
 
-interface PlayerApi {
-  // state
-  queue: Track[];
-  currentTrack: Track | null;
-  currentIndex: number;
-  repeat: RepeatMode;
-  shuffle: boolean;
-  ready: boolean;
-  playing: boolean;
-  duration: number;
-  progress: number;
-  error: string | null;
-  nowPlayingOpen: boolean;
-  isPreview: boolean;
-  volume: number;
-  muted: boolean;
-  // actions
+export interface PlayerActions {
   playTrack: (t: Track) => void;
   playQueue: (tracks: Track[], index: number) => void;
   addToQueue: (t: Track) => void;
@@ -561,7 +522,25 @@ interface PlayerApi {
   toggleMute: () => void;
 }
 
+interface PlayerApi extends PlayerActions {
+  // state
+  queue: Track[];
+  currentTrack: Track | null;
+  currentIndex: number;
+  repeat: RepeatMode;
+  shuffle: boolean;
+  ready: boolean;
+  playing: boolean;
+  duration: number;
+  error: string | null;
+  nowPlayingOpen: boolean;
+  isPreview: boolean;
+  volume: number;
+  muted: boolean;
+}
+
 const PlayerContext = createContext<PlayerApi | null>(null);
+const PlayerActionsContext = createContext<PlayerActions | null>(null);
 
 interface PlayerProviderProps {
   children: ReactNode;
@@ -760,6 +739,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         ? s.queue[s.currentIndex]
         : null;
     if (!settingsRef.current.radio || !ended) {
+      setProgress(0);
       dispatch({ type: "NEXT" }); // repeat off + radio off -> stop (existing path)
       return;
     }
@@ -781,7 +761,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
           a.currentTime = 0;
           void a.play().catch(() => undefined);
         }
-        dispatch({ type: "SEEK", seconds: 0 });
+        setProgress(0);
         return;
       }
       forwardOrRadio();
@@ -936,40 +916,23 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     };
   }, [state.loadedTrack, state.streamAttempt, state.playing]);
 
-  // 70% stream PREFETCH (plan §5.2): once the current track passes ~70% of its
-  // duration, resolve the NEXT track's stream URL into a bounded cache so an
-  // auto-advance or manual NEXT starts instantly. Best-effort: a failed prefetch
-  // just means the normal /api/stream path resolves it later.
-  useEffect(() => {
+  // 70% stream PREFETCH (plan §5.2): called from timeupdate/seek without
+  // re-running React effects or subscribing consumers to progress ticks.
+  const maybePrefetchNext = useCallback((currentSec: number) => {
     const s = stateRef.current;
-    const { duration, progress, currentIndex, queue, repeat, shuffle } = s;
-    if (duration <= 0 || progress < 0.7 * duration) return;
+    const { duration, currentIndex, queue, repeat, shuffle } = s;
+    if (duration <= 0 || currentSec < 0.7 * duration) return;
     // Under shuffle the "next" pick is random on every draw, so prefetching one
-    // candidate is near-certainly wrong AND re-fetches a different track on every
-    // progress tick (the effect re-runs ~4x/sec via state.progress), churning the
-    // cache. With shuffle on, skip prefetch — the advance-time /api/stream path
-    // (and radio) resolve the next track then. (Final audit perf fix.)
+    // candidate would be near-certainly wrong. With shuffle on, skip prefetch.
     if (shuffle) return;
     const nextIdx = computeForwardIndex(currentIndex, queue.length, repeat, shuffle);
     if (nextIdx === -1) return;
     const nextTrack = queue[nextIdx];
     if (!nextTrack) return;
     if (prefetchCacheRef.current.has(nextTrack.id)) return;
-    // This track was already attempted this session (cached, in flight, or
-    // failed) — never re-launch its prefetch on a later progress tick. The
-    // normal /api/stream path still resolves it at playback time if needed.
     if (prefetchDoneRef.current.has(nextTrack.id)) return;
-    // A fetch for this track is already in flight; a sibling 70% tick must not
-    // duplicate it, or we flood the server with identical same-track requests.
     if (inFlightPrefetchRef.current.has(nextTrack.id)) return;
 
-    // Claim the track synchronously BEFORE the async fetch so every tick that
-    // runs while it resolves is gated out of launching a duplicate.
-    // WHY no cancellation flag: this effect re-runs on every progress tick, so
-    // a cleanup-based `cancelled` flag would discard almost every resolved URL
-    // (the cleanup fires ~4x/sec). The result is keyed by track id and is valid
-    // regardless of later re-runs, so it must always be cached. The in-flight
-    // and attempted sets above are the real dedupe mechanism.
     inFlightPrefetchRef.current.add(nextTrack.id);
     (async () => {
       const durParam =
@@ -990,7 +953,6 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         if (!res.ok || (data as { ok?: boolean })?.ok !== true) return;
         const streamUrl = (data as { track: Track }).track.streamUrl;
         if (!streamUrl) return;
-        // Evict the oldest entry when over the cap so the cache stays bounded.
         if (prefetchCacheRef.current.size >= PREFETCH_CACHE_MAX) {
           const oldest = prefetchCacheRef.current.keys().next().value;
           if (oldest !== undefined) prefetchCacheRef.current.delete(oldest);
@@ -999,21 +961,17 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       } catch {
         // Prefetch is optional; fall through to the normal fetch on playback.
       } finally {
-        // The fetch (success or failure) owns removing its own in-flight id.
         inFlightPrefetchRef.current.delete(nextTrack.id);
-        // Mark attempted so a permanently-unavailable track is not re-fetched
-        // on every subsequent 70% tick for the rest of this session.
         prefetchDoneRef.current.add(nextTrack.id);
       }
     })();
-  }, [
-    state.progress,
-    state.duration,
-    state.currentIndex,
-    state.queue,
-    state.repeat,
-    state.shuffle,
-  ]);
+  }, []);
+
+  // Reset progress external store whenever the bound track changes (mirroring
+  // the reducer's previous `progress: 0` resets cleanly outside React state).
+  useEffect(() => {
+    setProgress(0);
+  }, [state.loadedTrack]);
 
   // Reset prefetch-attempt bookkeeping when the queue/track changes so stale
   // ids can't leak across sessions. WHY refs and not state: these must never
@@ -1090,7 +1048,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     if (!audio) return;
 
     const onTimeUpdate = () => {
-      dispatch({ type: "SET_PROGRESS", progress: audio.currentTime });
+      const cur = audio.currentTime;
+      setProgress(cur);
+      maybePrefetchNext(cur);
       // Keep the OS lock-screen / hardware-control position in sync while playing.
       try {
         const s = stateRef.current;
@@ -1098,7 +1058,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
           navigator.mediaSession.setPositionState?.({
             duration: s.duration || audio.duration || 0,
             playbackRate: audio.playbackRate || 1,
-            position: audio.currentTime,
+            position: cur,
           });
         }
       } catch {
@@ -1157,7 +1117,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       audio.removeEventListener("error", onError);
       audio.removeEventListener("ended", onEnded);
     };
-  }, []);
+  }, [maybePrefetchNext]);
 
   /* ----------------------- bridge + persistence ---------------------- */
 
@@ -1232,11 +1192,20 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     dispatch({ type: "TOGGLE_PLAY" });
   }, []);
 
-  const seek = useCallback((seconds: number) => {
-    const audio = audioRef.current;
-    if (audio) audio.currentTime = seconds;
-    dispatch({ type: "SEEK", seconds });
-  }, []);
+  const seek = useCallback(
+    (seconds: number) => {
+      const audio = audioRef.current;
+      const dur =
+        stateRef.current.duration ||
+        (audio && Number.isFinite(audio.duration) ? audio.duration : 0);
+      const clamped =
+        dur > 0 ? Math.min(Math.max(seconds, 0), dur) : Math.max(0, seconds);
+      if (audio) audio.currentTime = clamped;
+      setProgress(clamped);
+      maybePrefetchNext(clamped);
+    },
+    [maybePrefetchNext],
+  );
 
   /**
    * Manual "Next" tap. With repeat 'one' a plain NEXT would return the SAME
@@ -1255,7 +1224,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         audio.currentTime = 0;
         if (s.playing && !audio.paused) void audio.play().catch(() => undefined);
       }
-      dispatch({ type: "SEEK", seconds: 0 });
+      setProgress(0);
       return;
     }
     forwardOrRadio();
@@ -1264,19 +1233,17 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   /**
    * Go to the previous track — or, if we're more than 3s into the current one,
    * RESTART it from the beginning. The restart must reset the REAL audio cursor
-   * too: dispatching only SEEK would move the UI progress while <audio> kept
-   * playing from its existing position (final audit fix — the reducer's PREV
-   * restart branch is pure and can't touch audio, so the reset happens here).
+   * too: setting progress to 0 alone would leave <audio> playing forward.
    */
   const prev = useCallback(() => {
     const s = stateRef.current;
     const audio = audioRef.current;
-    if (s.currentIndex >= 0 && s.progress > 3) {
+    if (s.currentIndex >= 0 && getProgress() > 3) {
       if (audio) {
         audio.currentTime = 0;
         if (s.playing && !audio.paused) void audio.play().catch(() => undefined);
       }
-      dispatch({ type: "SEEK", seconds: 0 });
+      setProgress(0);
       return;
     }
     dispatch({ type: "PREV" });
@@ -1410,22 +1377,8 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     }
   }, [state.volume, state.muted]);
 
-  const api = useMemo<PlayerApi>(() => {
+  const actions = useMemo<PlayerActions>(() => {
     return {
-      queue: state.queue,
-      currentTrack,
-      currentIndex: state.currentIndex,
-      repeat: state.repeat,
-      shuffle: state.shuffle,
-      ready: state.ready,
-      playing: state.playing,
-      duration: state.duration,
-      progress: state.progress,
-      error: state.error,
-      nowPlayingOpen: state.nowPlayingOpen,
-      isPreview: state.isPreview,
-      volume: state.volume,
-      muted: state.muted,
       playTrack,
       playQueue,
       addToQueue,
@@ -1445,8 +1398,6 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       toggleMute,
     };
   }, [
-    state,
-    currentTrack,
     playTrack,
     playQueue,
     addToQueue,
@@ -1466,18 +1417,48 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     toggleMute,
   ]);
 
+  const api = useMemo<PlayerApi>(() => {
+    return {
+      queue: state.queue,
+      currentTrack,
+      currentIndex: state.currentIndex,
+      repeat: state.repeat,
+      shuffle: state.shuffle,
+      ready: state.ready,
+      playing: state.playing,
+      duration: state.duration,
+      error: state.error,
+      nowPlayingOpen: state.nowPlayingOpen,
+      isPreview: state.isPreview,
+      volume: state.volume,
+      muted: state.muted,
+      ...actions,
+    };
+  }, [state, currentTrack, actions]);
+
   return (
-    <PlayerContext.Provider value={api}>
-      {children}
-      {/* One shared element; all playback flows through it.
-          `data-sonic-audio` is a READ-ONLY discovery hook for the visual
-          exporters (lib/client/useTrackPosition.ts), which need the playhead
-          clock to drive waveforms. Nothing in the playback pipeline reads it:
-          the effects and reducers keep using audioRef, and no attribute on this
-          element was changed. Additive-only per the freeze on this file. */}
-      <audio ref={audioRef} data-sonic-audio="" preload="auto" className="hidden" />
-    </PlayerContext.Provider>
+    <PlayerActionsContext.Provider value={actions}>
+      <PlayerContext.Provider value={api}>
+        {children}
+        {/* One shared element; all playback flows through it.
+            `data-sonic-audio` is a READ-ONLY discovery hook for the visual
+            exporters (lib/client/useTrackPosition.ts), which need the playhead
+            clock to drive waveforms. Nothing in the playback pipeline reads it:
+            the effects and reducers keep using audioRef, and no attribute on this
+            element was changed. Additive-only per the freeze on this file. */}
+        <audio ref={audioRef} data-sonic-audio="" preload="auto" className="hidden" />
+      </PlayerContext.Provider>
+    </PlayerActionsContext.Provider>
   );
+}
+
+/** Access stable player control callbacks without subscribing to state re-renders. */
+export function usePlayerActions(): PlayerActions {
+  const ctx = useContext(PlayerActionsContext);
+  if (!ctx) {
+    throw new Error("usePlayerActions must be used within a PlayerProvider");
+  }
+  return ctx;
 }
 
 /** Access the global player state + controls. Throws if used outside the provider. */

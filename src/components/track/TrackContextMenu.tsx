@@ -48,10 +48,9 @@ import {
   getPlaylists,
   addToPlaylist,
   createPlaylist,
-  isFavorite,
-  toggleFavorite,
   type Playlist,
 } from "@/lib/client/db";
+import { toggleFavoriteInStore, useIsFavorite } from "@/lib/client/favoritesStore";
 import { DUR } from "@/lib/client/motion";
 import { toast } from "@/lib/client/toast";
 import { useFocusTrap } from "@/lib/client/useFocusTrap";
@@ -146,11 +145,7 @@ export default function TrackContextMenu({
   // True while the "New playlist…" input is shown inside the submenu.
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
-  // Favorite state for this track (loaded lazily on first open to avoid a db
-  // read per row on every list render — rows can number in the hundreds).
-  const [isFav, setIsFav] = useState(false);
-  // True once the favorite flag has been read, so the row does not flash.
-  const [favLoaded, setFavLoaded] = useState(false);
+  const isFav = useIsFavorite(track.id);
 
   // The anchor rect the menu is positioned against. Set at open time from the
   // trigger, the long-press finger, or the contextmenu cursor.
@@ -294,26 +289,6 @@ export default function TrackContextMenu({
   // a bespoke one).
   useFocusTrap(menuRef, menuOpen, closeMenu, triggerRef);
 
-  // Load the favorite flag the first time the menu opens (one db read per row,
-  // not per render).
-  useEffect(() => {
-    if (!menuOpen || favLoaded) return;
-    let cancelled = false;
-    isFavorite(track)
-      .then((fav) => {
-        if (!cancelled) {
-          setIsFav(fav);
-          setFavLoaded(true);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setFavLoaded(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [menuOpen, favLoaded, track]);
-
   /* --------------------------- measurement ---------------------------- */
 
   // Measure the rendered menu and resolve a placement that flips above/below and
@@ -419,9 +394,7 @@ export default function TrackContextMenu({
   /** Toggle favorite; keeps the menu open so the pressed state is visible. */
   const handleToggleFavorite = async () => {
     try {
-      const next = await toggleFavorite(track); // contract: returns NEW state
-      setIsFav(next);
-      setFavLoaded(true);
+      await toggleFavoriteInStore(track);
     } catch {
       // Storage failures must never break the menu; leave state as-is.
     }
