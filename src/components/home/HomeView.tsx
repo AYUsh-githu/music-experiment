@@ -17,10 +17,11 @@
  */
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import type { SearchResponse, Track } from "@/lib/types";
+import type { Track } from "@/lib/types";
 import { getHistoryWithTimestamps } from "@/lib/client/db";
 import { requestPlay, requestPlayQueue } from "@/lib/client/playerBridge";
 import { usePlayer, LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
+import { fetchTrendingShared, getCachedTrending, isTrendingCacheStale } from "@/hooks/useTrending";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import Artwork from "@/components/track/Artwork";
 import TrackContextMenu from "@/components/track/TrackContextMenu";
@@ -191,8 +192,10 @@ const HOME_MOODS = [
 ];
 
 export default function HomeView() {
-  const [trendingState, setTrendingState] = useState<TrendingState>({ phase: "loading" });
-  const [trending, setTrending] = useState<Track[]>([]);
+  const [trendingState, setTrendingState] = useState<TrendingState>(() =>
+    getCachedTrending() ? { phase: "ready" } : { phase: "loading" },
+  );
+  const [trending, setTrending] = useState<Track[]>(() => getCachedTrending() ?? []);
   // Recently played, most-recent-first (top item is the "jump back in" target),
   // each row paired with its recorded play time so it can be labeled with a
   // relative age (F9 residual). `at` is null whenever the stored tick is absent
@@ -200,51 +203,37 @@ export default function HomeView() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   // Bumping this re-fetches trending (retry path for a failed row).
   const [retryKey, setRetryKey] = useState(0);
-  // Live abort handle so a stale/mounted-away request can be cancelled.
-  const abortRef = useRef<AbortController | null>(null);
 
   // The currently-playing track drives a "recently played" refresh (defect 9).
   const { currentTrack, playing, progress, duration, togglePlay, seek } = usePlayer();
 
-  /* Fetch the trending shelf once (and again on retry). */
+  /* Fetch the trending shelf via shared client cache (and again on retry). */
   useEffect(() => {
-    const controller = new AbortController();
-    abortRef.current?.abort();
-    abortRef.current = controller;
-
-    // Show skeletons immediately for snappy feedback (same intent as the search
-    // page; eslint flags setState-in-effect, so we note WHY it is deliberate).
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setTrendingState({ phase: "loading" });
+    const cached = getCachedTrending();
+    const force = retryKey > 0 || isTrendingCacheStale();
+    if (cached && !force) {
+      return;
+    }
 
     let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch("/api/trending", { signal: controller.signal });
-        if (cancelled) return;
-        const data = (await res.json()) as SearchResponse;
-        if (cancelled) return;
-        if (data.ok && data.results.length > 0) {
-          setTrending(data.results);
-          setTrendingState({ phase: "ready" });
-        } else {
-          // Server typed error OR empty list — both render as a friendly "ready
-          // row with nothing" so the shelf never shows a raw crash.
-          setTrending([]);
-          setTrendingState(data.ok ? { phase: "ready" } : { phase: "error" });
-        }
-      } catch (err) {
-        // An abort is expected when a newer fetch supersedes us — ignore it.
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        if (cancelled) return;
+    if (!cached) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setTrendingState({ phase: "loading" });
+    }
+
+    void fetchTrendingShared(retryKey > 0).then((res) => {
+      if (cancelled) return;
+      if (res.results.length > 0) {
+        setTrending(res.results);
+        setTrendingState({ phase: "ready" });
+      } else {
         setTrending([]);
-        setTrendingState({ phase: "error" });
+        setTrendingState(res.ok ? { phase: "ready" } : { phase: "error" });
       }
-    })();
+    });
 
     return () => {
       cancelled = true;
-      controller.abort();
     };
   }, [retryKey]);
 

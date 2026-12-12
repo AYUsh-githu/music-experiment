@@ -8,8 +8,9 @@
  * and swappable.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { searchTracks } from "@/lib/server/sources/resolver";
-import type { ApiError, SearchResponse } from "@/lib/types";
+import { cachedQuery, writeQueryCache } from "@/lib/server/queryCache";
+import { getSearchEnrichBudgetMs, searchTracks } from "@/lib/server/sources/resolver";
+import type { ApiError, SearchResponse, Track } from "@/lib/types";
 
 /** Clamped search-result count. Plan asks for a sane limit so one huge query
  *  never bloats the payload or the iTunes enrichment fan-out. */
@@ -17,12 +18,20 @@ const DEFAULT_LIMIT = 12;
 const MIN_LIMIT = 1;
 const MAX_LIMIT = 50;
 
+const SEARCH_TTL_MS = 10 * 60 * 1000;
+const SEARCH_STALE_MS = 20 * 60 * 1000;
+
+function normalizeSearchKey(raw: string): string {
+  return raw.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 /**
  * Handles `GET /api/search?q=<query>&limit=<n>`.
  *
  * - `q` is required; missing → 400 BAD_REQUEST.
  * - `limit` optional; clamped into [1,50], default 12.
- * - Delegates to the resolver which returns enriched YouTube tracks.
+ * - Cached under `search:<normalized>:<limit>` (10 min fresh, 20 min stale).
+ * - Time-boxes iTunes artwork enrichment on misses; stragglers upgrade cache.
  * - Any resolver failure → 502 SEARCH_FAILED (typed ApiError envelope).
  */
 export async function GET(request: NextRequest): Promise<NextResponse<SearchResponse>> {
@@ -38,10 +47,35 @@ export async function GET(request: NextRequest): Promise<NextResponse<SearchResp
   }
 
   const limit = clampLimit(request.nextUrl.searchParams.get("limit"));
+  const cacheKey = `${normalizeSearchKey(q)}:${limit}`;
 
   try {
-    const results = await searchTracks(q, limit);
-    return NextResponse.json({ ok: true, results } satisfies SearchResponse);
+    const { value: results, status } = await cachedQuery<Track[]>({
+      namespace: "search",
+      key: cacheKey,
+      ttlMs: SEARCH_TTL_MS,
+      staleMs: SEARCH_STALE_MS,
+      isCacheable: (list) => Array.isArray(list) && list.length > 0,
+      load: () =>
+        searchTracks(q, limit, {
+          enrichBudgetMs: getSearchEnrichBudgetMs(),
+          onEnriched: (full) => {
+            if (full.length > 0) {
+              writeQueryCache({
+                namespace: "search",
+                key: cacheKey,
+                value: full,
+                ttlMs: SEARCH_TTL_MS,
+                staleMs: SEARCH_STALE_MS,
+              });
+            }
+          },
+        }),
+    });
+    return NextResponse.json(
+      { ok: true, results } satisfies SearchResponse,
+      { headers: { "X-Cache": status } },
+    );
   } catch (err) {
     // Log the underlying cause server-side; never leak raw stack traces to the
     // client. The client only needs a friendly, typed 502.

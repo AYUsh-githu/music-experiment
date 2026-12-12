@@ -49,22 +49,92 @@ export interface ResolvedStream {
   cached?: boolean;
 }
 
+/** Default time budget for iTunes artwork enrichment on `/api/search` (ms). */
+export const SEARCH_ENRICH_BUDGET_MS = 700;
+/** Larger enrichment budget used for `/api/trending` hourly builds (ms). */
+export const TRENDING_ENRICH_BUDGET_MS = 2_500;
+
+export function getSearchEnrichBudgetMs(): number {
+  const raw = process.env.SEARCH_ENRICH_BUDGET_MS;
+  if (!raw) return SEARCH_ENRICH_BUDGET_MS;
+  const parsed = Number(raw.trim());
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : SEARCH_ENRICH_BUDGET_MS;
+}
+
+export interface SearchTracksOptions {
+  enrichBudgetMs?: number;
+  /** Called in the background once all straggler iTunes enrichments settle. */
+  onEnriched?: (tracks: Track[]) => void;
+}
+
 /**
- * Searches YouTube and returns enriched tracks (hi-res iTunes artwork).
+ * Searches YouTube and time-boxes iTunes artwork enrichment.
  *
- * WHY: search/metadata comes from YouTube; cover art is upgraded via iTunes.
- * Enrichment is best-effort — we use Promise.allSettled semantics so a library
- * that throws for one track never discards the other (already-valid) YT results.
+ * WHY time-boxed: iTunes lookups are throttled to 2 concurrent requests, so a
+ * 20-track cold search otherwise waits ~5-11s for artwork before responding.
+ * Waiting at most `enrichBudgetMs` returns valid YouTube tracks promptly; any
+ * stragglers finish in the background and trigger `onEnriched(full)` so the
+ * cache upgrades for the next identical request without mutating sent objects.
  */
-export async function searchTracks(q: string, limit?: number): Promise<Track[]> {
+export async function searchTracks(
+  q: string,
+  limit?: number,
+  opts?: SearchTracksOptions,
+): Promise<Track[]> {
   const tracks = await sources.youtube.search(q, { limit });
-  const settled = await Promise.allSettled(
-    tracks.map((t) => enrichFromItunes(t)),
+  if (tracks.length === 0) return [];
+
+  const budgetMs = opts?.enrichBudgetMs ?? getSearchEnrichBudgetMs();
+  const snapshot: Track[] = new Array(tracks.length);
+  for (let i = 0; i < tracks.length; i++) snapshot[i] = tracks[i];
+
+  let timedOut = false;
+  const enrichPromises = tracks.map((t, i) =>
+    enrichFromItunes(t).then((enriched) => {
+      if (!timedOut) snapshot[i] = enriched;
+      return enriched;
+    }),
   );
-  // enriched.length === tracks.length by construction (index-aligned); on a
-  // rejected enrichment fall back to the original YT track for that index so
-  // a single iTunes failure never drops a valid YouTube result.
-  return settled.map((r, i) => (r.status === "fulfilled" ? r.value : tracks[i]));
+
+  const allDone = Promise.allSettled(enrichPromises);
+
+  if (budgetMs <= 0) {
+    timedOut = true;
+  } else {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settledInTime = await Promise.race([
+      allDone.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), budgetMs);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    timedOut = !settledInTime;
+  }
+
+  if (!timedOut) {
+    return snapshot;
+  }
+
+  // Budget elapsed: attach background continuation to populate cache once
+  // stragglers settle, swallowing all errors and never mutating `snapshot`.
+  if (opts?.onEnriched) {
+    const onEnriched = opts.onEnriched;
+    void allDone
+      .then((results) => {
+        const full = results.map((r, i) =>
+          r.status === "fulfilled" ? r.value : tracks[i],
+        );
+        onEnriched(full);
+      })
+      .catch(() => {
+        // Background enrichment errors are non-fatal.
+      });
+  } else {
+    void allDone.catch(() => undefined);
+  }
+
+  return snapshot;
 }
 
 /**

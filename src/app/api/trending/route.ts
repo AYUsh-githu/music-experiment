@@ -16,7 +16,8 @@
  * typed 502 and never throws an unhandled rejection.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { searchTracks } from "@/lib/server/sources/resolver";
+import { cachedQuery } from "@/lib/server/queryCache";
+import { searchTracks, TRENDING_ENRICH_BUDGET_MS } from "@/lib/server/sources/resolver";
 import type { ApiError, Track } from "@/lib/types";
 
 // This route MUST be request-time (it performs real network I/O via searchTracks),
@@ -91,74 +92,100 @@ function rotationStart(now: number): number {
  * Degrades gracefully: any resolver failure becomes a typed 502
  * TRENDING_FAILED, never an unhandled rejection.
  */
+const TRENDING_TTL_MS = 60 * 60 * 1000;
+const TRENDING_STALE_MS = 6 * 60 * 60 * 1000;
+
+async function buildTrendingRow(start: number): Promise<Track[]> {
+  const seedWindow = Array.from(
+    { length: QUERIES_PER_REQUEST },
+    (_, i) => SEED_QUERIES[(start + i) % SEED_QUERIES.length],
+  );
+
+  // Fan out all 4 seed searches in parallel instead of waiting serially.
+  const settled = await Promise.allSettled(
+    seedWindow.map((query) =>
+      searchTracks(query, TRACKS_PER_QUERY, {
+        enrichBudgetMs: TRENDING_ENRICH_BUDGET_MS,
+      }),
+    ),
+  );
+
+  const seen = new Set<string>();
+  const buckets: Track[][] = [];
+  for (let idx = 0; idx < settled.length; idx++) {
+    const res = settled[idx];
+    if (res.status !== "fulfilled") {
+      console.warn(`[api/trending] seed "${seedWindow[idx]}" failed:`, res.reason);
+      continue;
+    }
+    const bucket: Track[] = [];
+    for (const track of res.value) {
+      if (seen.has(track.id)) continue;
+      seen.add(track.id);
+      bucket.push(track);
+    }
+    if (bucket.length > 0) buckets.push(bucket);
+  }
+
+  for (const bucket of buckets) {
+    bucket.sort((a, b) => Number(b.matched ?? false) - Number(a.matched ?? false));
+  }
+
+  const results: Track[] = [];
+  const maxBucket = Math.max(0, ...buckets.map((b) => b.length));
+  for (let i = 0; i < maxBucket && results.length < MAX_TRACKS; i++) {
+    for (const bucket of buckets) {
+      if (results.length >= MAX_TRACKS) break;
+      const track = bucket[i];
+      if (track) results.push(track);
+    }
+  }
+
+  if (results.length === 0) {
+    const err: ApiError = {
+      ok: false,
+      code: "TRENDING_FAILED",
+      message: "Trending unavailable",
+      source: "youtube",
+    };
+    throw err;
+  }
+
+  return results;
+}
+
 export async function GET(request: NextRequest): Promise<NextResponse<{ ok: true; results: Track[] } | ApiError>> {
   const rawLimit = request.nextUrl.searchParams.get("limit");
   // Optional caller-supplied cap on the final row, clamped into [1, MAX_TRACKS]
-  // so a garbage/huge value can't blow up the payload.
+  // AFTER reading the shared cache entry so every caller shares one build.
   const cap = clampLimit(rawLimit);
 
   try {
     const start = rotationStart(Date.now());
-    // Take a window of seeds, wrapping around the array edge so a rotation
-    // landing near the end still yields a full spread.
-    const seedWindow = Array.from(
-      { length: QUERIES_PER_REQUEST },
-      (_, i) => SEED_QUERIES[(start + i) % SEED_QUERIES.length],
+    const { value: fullRow, status } = await cachedQuery<Track[]>({
+      namespace: "trending",
+      key: String(start),
+      ttlMs: TRENDING_TTL_MS,
+      staleMs: TRENDING_STALE_MS,
+      isCacheable: (list) => Array.isArray(list) && list.length > 0,
+      load: () => buildTrendingRow(start),
+    });
+
+    return NextResponse.json(
+      { ok: true, results: fullRow.slice(0, cap) },
+      {
+        headers: {
+          "X-Cache": status,
+          "Cache-Control": "private, max-age=60",
+        },
+      },
     );
-
-    // Search each seed and keep its own bucket, de-duplicated by stable
-    // `track.id` across ALL buckets (the same song can match more than one seed).
-    const seen = new Set<string>();
-    const buckets: Track[][] = [];
-    for (const query of seedWindow) {
-      try {
-        const tracks = await searchTracks(query, TRACKS_PER_QUERY);
-        const bucket: Track[] = [];
-        for (const track of tracks) {
-          if (seen.has(track.id)) continue;
-          seen.add(track.id);
-          bucket.push(track);
-        }
-        if (bucket.length > 0) buckets.push(bucket);
-      } catch (err) {
-        // One bad seed query (e.g. a transient source outage) must not sink the
-        // whole row — log and try the next seed.
-        console.warn(`[api/trending] seed "${query}" failed:`, err);
-      }
-    }
-
-    // Within each bucket, put iTunes-matched (playable) tracks first: `matched`
-    // means the track has a 30s preview and will actually stream.
-    for (const bucket of buckets) {
-      bucket.sort((a, b) => Number(b.matched ?? false) - Number(a.matched ?? false));
-    }
-
-    // Interleave the buckets round-robin so the row MIXES artists (e.g. one song
-    // each from four artists) instead of running six Harry Styles in a row —
-    // a "trending" shelf reads as more varied and less like one artist's page.
-    const results: Track[] = [];
-    const maxBucket = Math.max(0, ...buckets.map((b) => b.length));
-    for (let i = 0; i < maxBucket && results.length < cap; i++) {
-      for (const bucket of buckets) {
-        if (results.length >= cap) break;
-        const track = bucket[i];
-        if (track) results.push(track);
-      }
-    }
-
-    if (results.length === 0) {
-      // Every seed failed — surface a typed error rather than an empty "ok".
-      const err: ApiError = {
-        ok: false,
-        code: "TRENDING_FAILED",
-        message: "Trending unavailable",
-        source: "youtube",
-      };
-      return NextResponse.json(err, { status: 502 });
-    }
-    return NextResponse.json({ ok: true, results });
   } catch (err) {
     // Top-level guard: never throw an unhandled rejection out of the handler.
+    const maybeApiErr = err as Partial<ApiError>;
+    if (maybeApiErr?.code === "TRENDING_FAILED") {
+      return NextResponse.json(maybeApiErr as ApiError, { status: 502 });
+    }
     console.error("[api/trending] unexpected failure:", err);
     const apiErr: ApiError = {
       ok: false,
