@@ -113,6 +113,7 @@ export function getInnertube(): Promise<InnertubeType> {
  */
 export interface StreamingInfo {
   streaming_data?: {
+    hls_manifest_url?: string;
     formats?: Array<{ has_audio?: boolean; url?: string }>;
     adaptive_formats?: Array<{ has_audio?: boolean; url?: string }>;
   };
@@ -179,6 +180,59 @@ export async function tryGetStreamingFormats(
     }
   }
   return null;
+}
+
+/**
+ * Extracts a playable HLS audio media playlist URL using the VISIONOS client.
+ *
+ * WHY VISIONOS HLS: direct `videoplayback` URLs from IOS/ANDROID_VR without a
+ * PO Token are HTTP-403 rejected past ~1 MiB (and on open-ended `bytes=0-`
+ * browser requests). VISIONOS exposes an un-gated `manifest.googlevideo.com`
+ * master playlist whose audio renditions (group `234` AAC-LC high, `233` HE-AAC
+ * low) serve every segment to completion cleanly.
+ */
+export async function tryGetHlsAudioUrl(
+  videoId: string,
+  quality: "best" | "low" = "best",
+): Promise<{ playlistUrl: string; format: string } | null> {
+  try {
+    const yt = await getInnertube();
+    const info = (await yt.getBasicInfo(videoId, {
+      client: "VISIONOS" as unknown as StreamClient,
+    })) as unknown as StreamingInfo;
+    const hlsUrl = info.streaming_data?.hls_manifest_url;
+    if (typeof hlsUrl !== "string" || !hlsUrl.startsWith("https://")) {
+      return null;
+    }
+
+    const res = await fetch(hlsUrl, { signal: AbortSignal.timeout(6_000) });
+    if (!res.ok) return null;
+    const master = await res.text();
+
+    let uri234: string | null = null;
+    let uri233: string | null = null;
+    let fallbackUri: string | null = null;
+
+    for (const line of master.split(/\r?\n/)) {
+      if (!line.startsWith("#EXT-X-MEDIA:") || !line.includes("TYPE=AUDIO")) continue;
+      const uriMatch = /URI="([^"]+)"/.exec(line);
+      if (!uriMatch?.[1]?.startsWith("https://")) continue;
+      const uri = uriMatch[1];
+      if (!fallbackUri) fallbackUri = uri;
+      if (line.includes('GROUP-ID="234"')) uri234 = uri;
+      else if (line.includes('GROUP-ID="233"')) uri233 = uri;
+    }
+
+    const chosen =
+      quality === "low"
+        ? (uri233 ?? uri234 ?? fallbackUri)
+        : (uri234 ?? uri233 ?? fallbackUri);
+
+    if (!chosen) return null;
+    return { playlistUrl: chosen, format: "audio/aac" };
+  } catch {
+    return null;
+  }
 }
 
 /** Type re-export so route handlers don't import the heavy lib directly. */

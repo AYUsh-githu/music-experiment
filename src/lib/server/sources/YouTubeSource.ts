@@ -10,7 +10,12 @@
  * zero usable audio (byte-for-byte no URL), it throws a typed STREAM_UNAVAILABLE
  * so the resolver transparently fails over to iTunes previews.
  */
-import { getInnertube, STREAM_CLIENT, tryGetStreamingFormats } from "@/lib/server/innertube";
+import {
+  getInnertube,
+  STREAM_CLIENT,
+  tryGetHlsAudioUrl,
+  tryGetStreamingFormats,
+} from "@/lib/server/innertube";
 import { healthCache } from "@/lib/server/cache";
 import { buildProxyUrl, mimeOf } from "@/lib/server/http";
 import type { Track, SearchOpts, StreamResult } from "@/lib/types";
@@ -126,10 +131,24 @@ export class YouTubeSource implements MusicSource {
    * on the video, chooseFormat throws — we degrade to 'best' rather than fail.
    */
   async getStream(id: string, opts?: StreamQualityOpts): Promise<StreamResult> {
+    const quality = opts?.quality ?? "best";
     try {
-      // Walk the client matrix — getInnertube() + per-client getBasicInfo are
-      // both inside the shared 10s budget so the whole fallback chain can't
-      // exceed it. Returns null only if every client failed/unusable.
+      // Primary YouTube extraction: VISIONOS HLS audio playlist (`234`/`233`),
+      // which streams the full track without PO-Token 1 MiB cutoff.
+      const hls = await withTimeout(
+        tryGetHlsAudioUrl(id, quality),
+        10_000,
+        "YouTube HLS getInfo timed out",
+      );
+      if (hls) {
+        return {
+          url: buildProxyUrl(hls.playlistUrl, hls.format),
+          format: hls.format,
+          expiresSec: 6 * 3600,
+        };
+      }
+
+      // Fallback: walk the mobile direct-format client matrix.
       const hit = await withTimeout(
         tryGetStreamingFormats(id),
         10_000,
@@ -146,7 +165,6 @@ export class YouTubeSource implements MusicSource {
       }
       const info = hit.info;
 
-      const quality = opts?.quality ?? "best";
       // youtubei.js's chooseFormat either returns a matching Format or throws a
       // NoStreamingDataError; we cast defensively because we only read .url.
       let chosen: { url?: string } | undefined;
