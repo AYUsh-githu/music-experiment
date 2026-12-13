@@ -25,6 +25,7 @@ import {
   type ReactNode,
 } from "react";
 import type { RepeatMode, Track, TrackId } from "@/lib/types";
+import type { AppSettings } from "./settings";
 import {
   bindPlayHandler,
   unbindPlayHandler,
@@ -35,6 +36,7 @@ import { recordPlay, getHistory } from "./db";
 import { useAppSettings } from "./settings";
 import { toast } from "./toast";
 import { getProgress, setProgress } from "./progressStore";
+import { decideOnFailure, MAX_CONSECUTIVE_SKIPS } from "./playbackRecovery";
 import {
   computeForwardIndex,
   initialState,
@@ -108,6 +110,16 @@ function loadPersistedSnapshot(): PersistedSnapshot | null {
 
 /** Upper bound for the stream-prefetch cache so it cannot grow unbounded (plan §5.2). */
 const PREFETCH_CACHE_MAX = 8;
+
+/** Prefetched googlevideo URLs expire well before their advertised HMAC life;
+ *  drop any cached prefetch entry older than 10 minutes so play re-resolves fresh. */
+export const PREFETCH_TTL_MS = 10 * 60 * 1000;
+
+interface PrefetchEntry {
+  url: string;
+  quality: AppSettings["quality"];
+  cachedAt: number;
+}
 
 /** Max seeds radio appends per queue fill (plan §4.1). */
 const RADIO_SEED_CAP = 15;
@@ -194,11 +206,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   }, [settings]);
 
   // Client-side cache of resolved stream URLs for tracks we expect to play next
-  // (plan §5.2). Keyed by track id -> resolved streamUrl from /api/stream, so an
-  // auto-advance or manual NEXT can start instantly instead of waiting on a fetch.
-  // WHY a ref: it must be read/written from effects and must never trigger
-  // re-renders; the map lives for the lifetime of the provider.
-  const prefetchCacheRef = useRef<Map<string, string>>(new Map());
+  // (plan §5.2). Keyed by track id -> { url, quality, cachedAt }, bounded by
+  // PREFETCH_TTL_MS and invalidated if the user changes audio quality.
+  const prefetchCacheRef = useRef<Map<TrackId, PrefetchEntry>>(new Map());
 
   // Track ids for which a prefetch fetch is CURRENTLY in flight. Guards the
   // 70% prefetch effect (which re-runs ~4x/sec on timeupdate) so it can't
@@ -242,13 +252,28 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   // without triggering re-renders, and it never needs to drive the UI.
   const recordedPlayIdRef = useRef<string | null>(null);
 
-  // Keep it in sync with the currently-bound track, so a resume of a NEW track
-  // (or a replay via repeat) is eligible for recording.
+  // Clear all prefetched URLs when the user switches playback quality so a
+  // previously prefetched Best/Low URL can never be served under the new tier.
   useEffect(() => {
-    if (state.loadedTrack && recordedPlayIdRef.current !== state.loadedTrack.id) {
-      recordedPlayIdRef.current = null;
+    prefetchCacheRef.current.clear();
+    prefetchDoneRef.current.clear();
+  }, [settings.quality]);
+
+  // Recovery & bind tracking refs for silent retry, mid-track resume, and skip limits.
+  const boundSrcAttrRef = useRef<string | null>(null);
+  const activeBindTokenRef = useRef(0);
+  const trackAttemptRef = useRef(0);
+  const consecutiveSkipsRef = useRef(0);
+  const resumePositionRef = useRef<{ trackId: string; seconds: number } | null>(null);
+  const bypassPrefetchTrackIdRef = useRef<string | null>(null);
+  const pendingRecoveryTimerRef = useRef<number | null>(null);
+
+  const cancelPendingRecovery = useCallback(() => {
+    if (pendingRecoveryTimerRef.current !== null) {
+      window.clearTimeout(pendingRecoveryTimerRef.current);
+      pendingRecoveryTimerRef.current = null;
     }
-  }, [state.loadedTrack]);
+  }, []);
 
   /* ------------------------- toast dedupe refs (Phase 5 §5.2) ------------------------- */
 
@@ -267,6 +292,25 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   useEffect(() => {
     initializedRef.current = true;
   }, []);
+
+  // Reset per-track retry counter, history recording guard, and pending
+  // recovery when the target track changes.
+  useEffect(() => {
+    cancelPendingRecovery();
+    trackAttemptRef.current = 0;
+    if (state.loadedTrack && recordedPlayIdRef.current !== state.loadedTrack.id) {
+      recordedPlayIdRef.current = null;
+    }
+    if (
+      resumePositionRef.current &&
+      (!state.loadedTrack || resumePositionRef.current.trackId !== state.loadedTrack.id)
+    ) {
+      resumePositionRef.current = null;
+    }
+  }, [state.loadedTrack, cancelPendingRecovery]);
+
+  // Clear pending recovery timers if the provider unmounts.
+  useEffect(() => cancelPendingRecovery, [cancelPendingRecovery]);
 
   // When a saved session is restored on reload, the track appears WITHOUT a user
   // gesture intending something new; per §5.2 we don't announce that track. Set
@@ -374,6 +418,91 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     void radioContinue(ended);
   }, [radioContinue]);
 
+  /**
+   * Handle a stream-resolve or <audio> playback failure for `failedTrack`:
+   * silently retry once (preserving >2s playback position via resumePositionRef),
+   * skip up to MAX_CONSECUTIVE_SKIPS tracks with one toast, or stop cleanly.
+   */
+  const handlePlaybackFailure = useCallback(
+    (source: "audio" | "resolve", failedTrack: Track, status?: number) => {
+      const s = stateRef.current;
+      if (s.loadedTrack !== failedTrack || !s.playing) return;
+
+      cancelPendingRecovery();
+      prefetchCacheRef.current.delete(failedTrack.id);
+
+      const audio = audioRef.current;
+      const pos = audio
+        ? Number.isFinite(audio.currentTime) && audio.currentTime > 0
+          ? audio.currentTime
+          : getProgress()
+        : getProgress();
+
+      const attempt = ++trackAttemptRef.current;
+      const hasForward =
+        computeForwardIndex(
+          s.currentIndex,
+          s.queue.length,
+          s.repeat,
+          s.shuffle,
+          s.shuffleOrder
+        ) !== -1;
+      const hasPassWrap = s.repeat === "all" && s.queue.length > 0;
+      const hasRadio = Boolean(
+        settingsRef.current.radio && s.queue.length > 0 && s.currentIndex >= 0
+      );
+      const hasNext =
+        (s.queue.length > 1 && (hasForward || hasPassWrap)) || hasRadio;
+      const offline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
+
+      const decision = decideOnFailure({
+        source,
+        status,
+        attempt,
+        consecutiveSkips: consecutiveSkipsRef.current,
+        hasNext,
+        offline,
+      });
+
+      if (decision === "retry") {
+        bypassPrefetchTrackIdRef.current = failedTrack.id;
+        if (pos > 2) {
+          resumePositionRef.current = { trackId: failedTrack.id, seconds: pos };
+        }
+        pendingRecoveryTimerRef.current = window.setTimeout(() => {
+          pendingRecoveryTimerRef.current = null;
+          const cur = stateRef.current;
+          if (cur.loadedTrack !== failedTrack || !cur.playing) return;
+          dispatch({ type: "AUTO_RETRY" });
+        }, 250);
+        return;
+      }
+
+      if (decision === "skip") {
+        consecutiveSkipsRef.current += 1;
+        resumePositionRef.current = null;
+        toast.info(`Skipped “${failedTrack.title}” — track unavailable`);
+        pendingRecoveryTimerRef.current = window.setTimeout(() => {
+          pendingRecoveryTimerRef.current = null;
+          const cur = stateRef.current;
+          if (cur.loadedTrack !== failedTrack || !cur.playing) return;
+          forwardOrRadio();
+        }, 200);
+        return;
+      }
+
+      resumePositionRef.current = null;
+      const message = offline
+        ? "Offline — playback stopped"
+        : consecutiveSkipsRef.current >= MAX_CONSECUTIVE_SKIPS
+          ? "Multiple tracks failed — playback stopped"
+          : "Track unavailable — trying another source…";
+      dispatch({ type: "SET_ERROR", message });
+    },
+    [cancelPendingRecovery, forwardOrRadio]
+  );
+
   // Holds the latest auto-advance behavior for the once-registered 'ended'
   // listener (registered with deps []). Replays on repeat 'one'; otherwise the
   // shared forward/radio path. Updated each render so the listener is current.
@@ -416,6 +545,8 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     if (!audio) return;
 
     const unbindAudio = () => {
+      activeBindTokenRef.current += 1;
+      boundSrcAttrRef.current = null;
       if (audio.hasAttribute("src")) {
         audio.pause();
         audio.removeAttribute("src");
@@ -448,26 +579,37 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       return;
     }
 
-    // Prefetched stream for this exact track (plan §5.2): start instantly and
-    // clear the entry so a later retry/normal play re-resolves fresh.
-    const cached = prefetchCacheRef.current.get(t.id);
+    // Prefetched stream for this exact track (plan §5.2): verify freshness
+    // (PREFETCH_TTL_MS) and matching quality tier; bypass during AUTO_RETRY.
+    const bypassPrefetch = bypassPrefetchTrackIdRef.current === t.id;
+    if (bypassPrefetch) bypassPrefetchTrackIdRef.current = null;
+    const cached = !bypassPrefetch ? prefetchCacheRef.current.get(t.id) : undefined;
     if (cached) {
       prefetchCacheRef.current.delete(t.id);
-      audio.src = cached;
-      boundTrackRef.current = t;
-      boundAttemptRef.current = state.streamAttempt;
-      // A cached entry is a bare URL string — we have no source metadata for it,
-      // so we cannot know whether it is an iTunes preview. Reset to false (the
-      // badge just won't show for a prefetched preview, which is honest).
-      dispatch({ type: "SET_PREVIEW", isPreview: false });
-      // This track loaded from cache, so there is no in-flight fetch owning the
-      // "loading" window. Clear the flag so the play/pause effect can start
-      // playback — otherwise a superseded slow fetch (which skipped clearing it
-      // because `cancelled` was true) would leave streamLoadingRef stuck true
-      // forever and audio.play() would never run (fix: prefetch deadlock).
-      streamLoadingRef.current = false;
-      if (stateRef.current.playing) void audio.play().catch(() => undefined);
-      return;
+      const isFresh =
+        cached.quality === settingsRef.current.quality &&
+        Date.now() - cached.cachedAt < PREFETCH_TTL_MS;
+      if (!isFresh) {
+        prefetchDoneRef.current.delete(t.id);
+      } else {
+        audio.src = cached.url;
+        boundTrackRef.current = t;
+        boundAttemptRef.current = state.streamAttempt;
+        boundSrcAttrRef.current = cached.url;
+        activeBindTokenRef.current += 1;
+        // A cached entry is a bare URL string — we have no source metadata for it,
+        // so we cannot know whether it is an iTunes preview. Reset to false (the
+        // badge just won't show for a prefetched preview, which is honest).
+        dispatch({ type: "SET_PREVIEW", isPreview: false });
+        // This track loaded from cache, so there is no in-flight fetch owning the
+        // "loading" window. Clear the flag so the play/pause effect can start
+        // playback — otherwise a superseded slow fetch (which skipped clearing it
+        // because `cancelled` was true) would leave streamLoadingRef stuck true
+        // forever and audio.play() would never run (fix: prefetch deadlock).
+        streamLoadingRef.current = false;
+        if (stateRef.current.playing) void audio.play().catch(() => undefined);
+        return;
+      }
     }
 
     // Mark a stream resolution in-flight so the play/pause effect doesn't start
@@ -495,19 +637,25 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         if (!res.ok || (data as { ok?: boolean })?.ok !== true) {
           boundTrackRef.current = null;
           boundAttemptRef.current = -1;
-          dispatch({ type: "SET_ERROR", message: "Track unavailable — trying another source…" });
+          boundSrcAttrRef.current = null;
+          activeBindTokenRef.current += 1;
+          handlePlaybackFailure("resolve", t, res.status);
           return;
         }
         const streamUrl = (data as { track: Track }).track.streamUrl;
         if (!streamUrl) {
           boundTrackRef.current = null;
           boundAttemptRef.current = -1;
-          dispatch({ type: "SET_ERROR", message: "Track unavailable — trying another source…" });
+          boundSrcAttrRef.current = null;
+          activeBindTokenRef.current += 1;
+          handlePlaybackFailure("resolve", t);
           return;
         }
         audio.src = streamUrl;
         boundTrackRef.current = t;
         boundAttemptRef.current = state.streamAttempt;
+        boundSrcAttrRef.current = streamUrl;
+        activeBindTokenRef.current += 1;
         // Record whether this resolved stream is a ~30s preview (iTunes fallback)
         // so the UI can show an honest badge + dim out beyond-30s lyrics and the
         // seek bar matches the real (short) duration. Derived here — from the
@@ -526,7 +674,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         if (!cancelled) {
           boundTrackRef.current = null;
           boundAttemptRef.current = -1;
-          dispatch({ type: "SET_ERROR", message: "Track unavailable — trying another source…" });
+          boundSrcAttrRef.current = null;
+          activeBindTokenRef.current += 1;
+          handlePlaybackFailure("resolve", t);
         }
       } finally {
         if (!cancelled) streamLoadingRef.current = false;
@@ -542,7 +692,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       // `cancelled` was true, freezing the play/pause effect).
       streamLoadingRef.current = false;
     };
-  }, [state.loadedTrack, state.streamAttempt, state.playing]);
+  }, [state.loadedTrack, state.streamAttempt, state.playing, handlePlaybackFailure]);
 
   // 70% stream PREFETCH (plan §5.2): called from timeupdate/seek without
   // re-running React effects or subscribing consumers to progress ticks.
@@ -562,7 +712,17 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     if (nextIdx === -1) return;
     const nextTrack = queue[nextIdx];
     if (!nextTrack) return;
-    if (prefetchCacheRef.current.has(nextTrack.id)) return;
+
+    const fetchQuality = settingsRef.current.quality;
+    const now = Date.now();
+    const existing = prefetchCacheRef.current.get(nextTrack.id);
+    if (existing) {
+      if (now - existing.cachedAt < PREFETCH_TTL_MS && existing.quality === fetchQuality) {
+        return;
+      }
+      prefetchCacheRef.current.delete(nextTrack.id);
+      prefetchDoneRef.current.delete(nextTrack.id);
+    }
     if (prefetchDoneRef.current.has(nextTrack.id)) return;
     if (inFlightPrefetchRef.current.has(nextTrack.id)) return;
 
@@ -578,7 +738,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         `/api/stream?videoId=${encodeURIComponent(nextTrack.videoId)}` +
         `&title=${encodeURIComponent(nextTrack.title)}` +
         `&artist=${encodeURIComponent(nextTrack.artist)}` +
-        `&quality=${encodeURIComponent(settingsRef.current.quality)}` +
+        `&quality=${encodeURIComponent(fetchQuality)}` +
         durParam;
       try {
         const res = await fetch(url);
@@ -586,11 +746,26 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         if (!res.ok || (data as { ok?: boolean })?.ok !== true) return;
         const streamUrl = (data as { track: Track }).track.streamUrl;
         if (!streamUrl) return;
+        if (settingsRef.current.quality !== fetchQuality) return;
+        const writeNow = Date.now();
+        for (const [id, entry] of prefetchCacheRef.current) {
+          if (
+            writeNow - entry.cachedAt >= PREFETCH_TTL_MS ||
+            entry.quality !== fetchQuality
+          ) {
+            prefetchCacheRef.current.delete(id);
+            prefetchDoneRef.current.delete(id);
+          }
+        }
         if (prefetchCacheRef.current.size >= PREFETCH_CACHE_MAX) {
           const oldest = prefetchCacheRef.current.keys().next().value;
           if (oldest !== undefined) prefetchCacheRef.current.delete(oldest);
         }
-        prefetchCacheRef.current.set(nextTrack.id, streamUrl);
+        prefetchCacheRef.current.set(nextTrack.id, {
+          url: streamUrl,
+          quality: fetchQuality,
+          cachedAt: writeNow,
+        });
       } catch {
         // Prefetch is optional; fall through to the normal fetch on playback.
       } finally {
@@ -671,10 +846,11 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       if (!streamLoadingRef.current && audio.paused) {
         void audio.play().catch(() => undefined);
       }
-    } else if (!audio.paused) {
-      audio.pause();
+    } else {
+      cancelPendingRecovery();
+      if (!audio.paused) audio.pause();
     }
-  }, [state.playing]);
+  }, [state.playing, cancelPendingRecovery]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -698,10 +874,29 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         // setPositionState can throw on unsupported platforms; position sync is best-effort.
       }
     };
+    const onLoadedMetadata = () => {
+      const pending = resumePositionRef.current;
+      const curTrack = stateRef.current.loadedTrack;
+      if (!pending || !curTrack || pending.trackId !== curTrack.id) return;
+      resumePositionRef.current = null;
+      const dur = Number.isFinite(audio.duration)
+        ? audio.duration
+        : stateRef.current.duration;
+      const target =
+        dur > 0
+          ? Math.min(pending.seconds, Math.max(0, dur - 0.25))
+          : pending.seconds;
+      if (target > 0) {
+        audio.currentTime = target;
+        setProgress(target);
+      }
+    };
     const onDurationChange = () => {
       if (Number.isFinite(audio.duration)) dispatch({ type: "SET_DURATION", duration: audio.duration });
     };
     const onPlaying = () => {
+      trackAttemptRef.current = 0;
+      consecutiveSkipsRef.current = 0;
       dispatch({ type: "SET_READY" });
       // A real playback start just occurred — record it in history. This is the
       // one reliable point where the track has an id AND is audibly playing.
@@ -729,7 +924,26 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       }
     };
     const onError = () => {
-      dispatch({ type: "SET_ERROR", message: "Track unavailable — trying another source…" });
+      const mediaErr = audio.error;
+      // Ignore aborted loads (MEDIA_ERR_ABORTED = 1) and unbound/superseded binds.
+      if (!mediaErr || mediaErr.code === 1) return;
+      const srcAttr = audio.getAttribute("src");
+      const curTrack = stateRef.current.loadedTrack;
+      if (
+        !srcAttr ||
+        !boundSrcAttrRef.current ||
+        srcAttr !== boundSrcAttrRef.current ||
+        !curTrack ||
+        boundTrackRef.current !== curTrack
+      ) {
+        return;
+      }
+      // Disarm this bind so duplicate error events cannot double-trigger recovery.
+      boundTrackRef.current = null;
+      boundAttemptRef.current = -1;
+      boundSrcAttrRef.current = null;
+      activeBindTokenRef.current += 1;
+      handlePlaybackFailure("audio", curTrack);
     };
     const onEnded = () => {
       // Delegate to the live forward/radio logic held in endedForwardRef: repeat
@@ -739,28 +953,42 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     };
 
     audio.addEventListener("timeupdate", onTimeUpdate);
+    audio.addEventListener("loadedmetadata", onLoadedMetadata);
     audio.addEventListener("durationchange", onDurationChange);
     audio.addEventListener("playing", onPlaying);
     audio.addEventListener("error", onError);
     audio.addEventListener("ended", onEnded);
     return () => {
       audio.removeEventListener("timeupdate", onTimeUpdate);
+      audio.removeEventListener("loadedmetadata", onLoadedMetadata);
       audio.removeEventListener("durationchange", onDurationChange);
       audio.removeEventListener("playing", onPlaying);
       audio.removeEventListener("error", onError);
       audio.removeEventListener("ended", onEnded);
     };
-  }, [maybePrefetchNext]);
+  }, [maybePrefetchNext, handlePlaybackFailure]);
 
   /* ----------------------- bridge + persistence ---------------------- */
 
-  const playTrack = useCallback((track: Track) => {
-    dispatch({ type: "PLAY_TRACK", track });
-  }, []);
+  const playTrack = useCallback(
+    (track: Track) => {
+      cancelPendingRecovery();
+      consecutiveSkipsRef.current = 0;
+      resumePositionRef.current = null;
+      dispatch({ type: "PLAY_TRACK", track });
+    },
+    [cancelPendingRecovery]
+  );
 
-  const playQueue = useCallback((tracks: Track[], index: number) => {
-    dispatch({ type: "PLAY_QUEUE", tracks, index, seed: makeSeed() });
-  }, []);
+  const playQueue = useCallback(
+    (tracks: Track[], index: number) => {
+      cancelPendingRecovery();
+      consecutiveSkipsRef.current = 0;
+      resumePositionRef.current = null;
+      dispatch({ type: "PLAY_QUEUE", tracks, index, seed: makeSeed() });
+    },
+    [cancelPendingRecovery]
+  );
 
   // Route both single-track and queue playback into this player via the bridge.
   useEffect(() => {
@@ -822,6 +1050,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   /* ---------------------------- actions ------------------------------ */
 
   const togglePlay = useCallback(() => {
+    cancelPendingRecovery();
     const s = stateRef.current;
     const audio = audioRef.current;
     // If nothing is bound to <audio> yet (e.g. deferred queue restore, or
@@ -831,14 +1060,18 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       s.loadedTrack &&
       (s.error || !audio || !audio.hasAttribute("src") || boundTrackRef.current !== s.loadedTrack)
     ) {
+      consecutiveSkipsRef.current = 0;
+      trackAttemptRef.current = 0;
       dispatch({ type: "RETRY_STREAM" });
       return;
     }
     dispatch({ type: "TOGGLE_PLAY" });
-  }, []);
+  }, [cancelPendingRecovery]);
 
   const seek = useCallback(
     (seconds: number) => {
+      cancelPendingRecovery();
+      resumePositionRef.current = null;
       const audio = audioRef.current;
       const dur =
         stateRef.current.duration ||
@@ -849,7 +1082,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       setProgress(clamped);
       maybePrefetchNext(clamped);
     },
-    [maybePrefetchNext],
+    [cancelPendingRecovery, maybePrefetchNext],
   );
 
   /**
@@ -862,6 +1095,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
    * the normal forward/radio path.
    */
   const next = useCallback(() => {
+    cancelPendingRecovery();
+    consecutiveSkipsRef.current = 0;
+    resumePositionRef.current = null;
     const s = stateRef.current;
     if (s.repeat === "one" && s.currentIndex >= 0) {
       const audio = audioRef.current;
@@ -873,7 +1109,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       return;
     }
     forwardOrRadio();
-  }, [forwardOrRadio]);
+  }, [cancelPendingRecovery, forwardOrRadio]);
 
   /**
    * Go to the previous track — or, if we're more than 3s into the current one,
@@ -881,6 +1117,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
    * too: setting progress to 0 alone would leave <audio> playing forward.
    */
   const prev = useCallback(() => {
+    cancelPendingRecovery();
+    consecutiveSkipsRef.current = 0;
+    resumePositionRef.current = null;
     const s = stateRef.current;
     const audio = audioRef.current;
     if (s.currentIndex >= 0 && getProgress() > 3) {
@@ -892,7 +1131,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       return;
     }
     dispatch({ type: "PREV" });
-  }, []);
+  }, [cancelPendingRecovery]);
 
   const openPlayer = useCallback(() => dispatch({ type: "OPEN_PLAYER" }), []);
   const closePlayer = useCallback(() => dispatch({ type: "CLOSE_PLAYER" }), []);
@@ -905,9 +1144,16 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     dispatch({ type: "PLAY_NEXT", track });
   }, []);
 
-  const removeFromQueue = useCallback((index: number) => {
-    dispatch({ type: "REMOVE_FROM_QUEUE", index });
-  }, []);
+  const removeFromQueue = useCallback(
+    (index: number) => {
+      if (index === stateRef.current.currentIndex) {
+        cancelPendingRecovery();
+        resumePositionRef.current = null;
+      }
+      dispatch({ type: "REMOVE_FROM_QUEUE", index });
+    },
+    [cancelPendingRecovery]
+  );
 
   const moveInQueue = useCallback((from: number, to: number) => {
     dispatch({ type: "MOVE_IN_QUEUE", from, to });

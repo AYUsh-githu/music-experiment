@@ -62,6 +62,7 @@ export type PlayerAction =
   | { type: "SET_DURATION"; duration: number }
   | { type: "SET_READY" }
   | { type: "SET_ERROR"; message: string }
+  | { type: "AUTO_RETRY" }
   | { type: "RETRY_STREAM" }
   | { type: "OPEN_PLAYER" }
   | { type: "CLOSE_PLAYER" }
@@ -656,6 +657,11 @@ export function reducer(state: PlayerState, action: PlayerAction): PlayerState {
       // be stuck forever: the effect only depends on loadedTrack, which hasn't
       // changed. Clearing `error` + `playing:true` makes the tap that triggers
       // it (a user gesture) also request playback of the re-resolved URL.
+      return { ...state, streamAttempt: state.streamAttempt + 1, error: null, playing: true };
+
+    case "AUTO_RETRY":
+      // Silent automatic retry for a mid-track or transient stream failure:
+      // keeps playing:true and error:null so no error chrome or toast flashes.
       return { ...state, streamAttempt: state.streamAttempt + 1, error: null, playing: true };
 
     case "OPEN_PLAYER":
