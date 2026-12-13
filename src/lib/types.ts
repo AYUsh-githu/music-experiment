@@ -120,6 +120,8 @@ export interface PerfCounters {
   queryCacheStale: number;
   hedgeStarted: number;
   hedgeWon: number;
+  lyricsCacheHit?: number;
+  lyricsCacheMiss?: number;
 }
 
 /** GET /api/health response contract. */

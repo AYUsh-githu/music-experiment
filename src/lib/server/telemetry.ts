@@ -63,6 +63,8 @@ function emptyCounters(): PerfCounters {
     queryCacheStale: 0,
     hedgeStarted: 0,
     hedgeWon: 0,
+    lyricsCacheHit: 0,
+    lyricsCacheMiss: 0,
   };
 }
 

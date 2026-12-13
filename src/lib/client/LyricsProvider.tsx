@@ -53,6 +53,22 @@ interface LyricsApi {
 
 const LyricsContext = createContext<LyricsApi | null>(null);
 
+const MAX_LYRICS_CACHE_ENTRIES = 100;
+
+function writeLruCache(
+  map: Map<string, LyricsResponse>,
+  key: string,
+  value: LyricsResponse
+): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_LYRICS_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 export function LyricsProvider({ children }: { children: React.ReactNode }) {
   const { currentTrack } = usePlayer();
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
@@ -70,10 +86,18 @@ export function LyricsProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!currentTrack || !active) return;
-    const key = lyricKey(currentTrack.title, currentTrack.artist, currentTrack.album, currentTrack.duration);
+    const dur =
+      typeof currentTrack.duration === "number" &&
+      Number.isFinite(currentTrack.duration) &&
+      currentTrack.duration > 0
+        ? Math.round(currentTrack.duration)
+        : 0;
+    const key = lyricKey(currentTrack.title, currentTrack.artist, currentTrack.album, dur);
 
     const cached = cache.current.get(key);
     if (cached) {
+      cache.current.delete(key);
+      cache.current.set(key, cached);
       setLyrics(cached);
       setLoading(false);
       return;
@@ -92,20 +116,51 @@ export function LyricsProvider({ children }: { children: React.ReactNode }) {
       artist: currentTrack.artist,
     });
     if (currentTrack.album) params.set("album", currentTrack.album);
-    if (Number.isFinite(currentTrack.duration)) {
-      params.set("duration", String(Math.round(currentTrack.duration)));
+    if (dur > 0) {
+      params.set("duration", String(dur));
     }
 
     (async () => {
       try {
         const res = await fetch(`/api/lyrics?${params.toString()}`);
-        const data: LyricsResponse = await res.json();
+        let data: LyricsResponse | null = null;
+        try {
+          data = (await res.json()) as LyricsResponse;
+        } catch {
+          if (token !== abort.current) return;
+          setLyrics({
+            ok: false,
+            code: "LYRICS_UNAVAILABLE",
+            message: "Lyrics service returned an invalid response.",
+          });
+          return;
+        }
         if (token !== abort.current) return; // superseded by a newer track
-        const norm = data && data.ok ? data : { ok: false, code: data?.code, message: data?.message };
-        cache.current.set(key, norm);
-        setLyrics(norm);
+        const norm: LyricsResponse =
+          data && data.ok
+            ? data
+            : { ok: false, code: data?.code, message: data?.message };
+        const isDefinitiveHit = res.ok && norm.ok === true;
+        const isDefinitiveMiss =
+          res.status === 404 && !norm.ok && norm.code === "NO_LYRICS";
+        if (isDefinitiveHit || isDefinitiveMiss) {
+          writeLruCache(cache.current, key, norm);
+          setLyrics(norm);
+        } else {
+          // Transient failures (502, 5xx, rate-limits) must never be cached.
+          setLyrics({
+            ok: false,
+            code: "LYRICS_UNAVAILABLE",
+            message: norm.message || "Lyrics service is temporarily unavailable.",
+          });
+        }
       } catch {
         if (token !== abort.current) return;
+        setLyrics({
+          ok: false,
+          code: "LYRICS_UNAVAILABLE",
+          message: "Lyrics service is temporarily unavailable.",
+        });
       } finally {
         if (token === abort.current) setLoading(false);
       }
