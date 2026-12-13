@@ -207,13 +207,17 @@ interface EngineAttemptResult {
   attempt: StreamAttempt;
 }
 
-async function tryYtDlp(track: Track, signal?: AbortSignal): Promise<EngineAttemptResult> {
+async function tryYtDlp(
+  track: Track,
+  quality: "best" | "low",
+  signal?: AbortSignal,
+): Promise<EngineAttemptResult> {
   const t0 = Date.now();
   try {
     const yd =
       track.videoId && /^[A-Za-z0-9_-]{6,32}$/.test(track.videoId)
-        ? await sources.ytdlp.getStream(track.videoId, signal ? { signal } : undefined)
-        : await sources.ytdlp.resolveStreamFor(track);
+        ? await sources.ytdlp.getStream(track.videoId, { signal, quality })
+        : await sources.ytdlp.resolveStreamFor(track, quality);
     const ms = Date.now() - t0;
     if (yd.url) {
       return {
@@ -291,7 +295,7 @@ async function resolveHedgedPrimary(
   if (raceResult.kind === "primary") {
     attempts.push(raceResult.res.attempt);
     if (raceResult.res.resolved) return raceResult.res.resolved;
-    const sec = await tryYtDlp(track);
+    const sec = await tryYtDlp(track, quality);
     attempts.push(sec.attempt);
     return sec.resolved;
   }
@@ -300,7 +304,7 @@ async function resolveHedgedPrimary(
   bumpCounter("hedgeStarted");
   const ac = new AbortController();
   const secStart = Date.now();
-  const pSecondary = tryYtDlp(track, ac.signal);
+  const pSecondary = tryYtDlp(track, quality, ac.signal);
 
   return new Promise<ResolvedStream | undefined>((resolve) => {
     let winner: "youtube" | "ytdlp" | null = null;
@@ -425,7 +429,7 @@ async function resolveStreamLeader(
   const strategy = getStreamStrategy();
 
   if (strategy === "ytdlp-first") {
-    const first = await tryYtDlp(track);
+    const first = await tryYtDlp(track, quality);
     attempts.push(first.attempt);
     if (first.resolved) {
       resolved = first.resolved;
@@ -443,7 +447,7 @@ async function resolveStreamLeader(
     if (first.resolved) {
       resolved = first.resolved;
     } else {
-      const second = await tryYtDlp(track);
+      const second = await tryYtDlp(track, quality);
       attempts.push(second.attempt);
       if (second.resolved) resolved = second.resolved;
     }

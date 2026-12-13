@@ -53,10 +53,62 @@ const URL_TTL_MS = 20 * 60 * 1000;
 /** youtube URL the app constructs; watch?v={videoId}. */
 const YT_WATCH_PREFIX = "https://www.youtube.com/watch?v=";
 
-/** MIME chosen for yt-dlp's bestaudio (usually Opus in a webm container). */
+/** MIME chosen by default when neither query mime nor itag identifies MP4/AAC. */
 const MIME_WEBM = "audio/webm";
-/** MIME when the URL's itag is an AAC/m4a format (itag 140/141). */
+/** MIME for AAC/m4a formats (itag 139/140/141). */
 const MIME_MP4 = "audio/mp4";
+
+const ITAG_MIME_MAP: Record<string, string> = {
+  "139": MIME_MP4,
+  "140": MIME_MP4,
+  "141": MIME_MP4,
+  "249": MIME_WEBM,
+  "250": MIME_WEBM,
+  "251": MIME_WEBM,
+};
+
+/** Best-tier format selector (unchanged default). */
+export const YTDLP_FORMAT_BEST = "bestaudio/best";
+
+/**
+ * Low-tier ("Data saver") format selector: smallest direct HTTPS audio format,
+ * falling back cleanly if no low progressive format is available.
+ *
+ * Empirical evidence (`bin\yt-dlp.exe -F` & `-g` across 5 varied videos:
+ * jNQXAC9IVRw, dQw4w9WgXcQ, kJQP7kiw5Fk, fJ9rUzIMcZQ, 4NRXx6U8ABQ):
+ *   - Every tested video lists progressive m3u8 audio (itags 233/234) alongside
+ *     direct HTTPS audio streams (itags 139 m4a ~49k, 249/250 webm ~47-68k,
+ *     140 m4a ~130k, 251 webm ~106-133k).
+ *   - Restricting `[protocol=https]` skips m3u8/DASH manifest URLs (unplayable as
+ *     direct byte-ranged audio in `<audio>`) and consistently selects direct HTTPS
+ *     itag 139 (`mime=audio/mp4`) across all 5 test videos.
+ */
+export const YTDLP_FORMAT_LOW =
+  "worstaudio[protocol=https]/bestaudio[protocol=https]/best[protocol=https]/bestaudio/best";
+
+/**
+ * Derives an audio/* MIME type from a resolved googlevideo URL:
+ *   1. Explicit `mime` query parameter (accepts `audio/*` only, parameters stripped).
+ *   2. YouTube `itag` query map (139/140/141 -> audio/mp4; 249/250/251 -> audio/webm).
+ *   3. Fallback `audio/webm`.
+ */
+export function inferAudioMimeFromUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const qpMime = (parsed.searchParams.get("mime") ?? "").trim().toLowerCase();
+    if (qpMime.startsWith("audio/")) {
+      const baseMime = qpMime.split(";")[0]?.trim();
+      if (baseMime) return baseMime;
+    }
+    const itag = parsed.searchParams.get("itag") ?? "";
+    if (itag && ITAG_MIME_MAP[itag]) {
+      return ITAG_MIME_MAP[itag];
+    }
+  } catch {
+    // Unparseable URL — fall back safely to audio/webm.
+  }
+  return MIME_WEBM;
+}
 
 /** Approx validity of a googlevideo streaming URL (mirrors other sources). */
 const EXPIRES_SEC = 6 * 3600;
@@ -427,8 +479,9 @@ export class YtDlpSource {
    */
   async getStream(
     videoId: string,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; quality?: "best" | "low" },
   ): Promise<YtDlpStreamResult> {
+    const quality = opts?.quality ?? "best";
     // Reject anything that isn't a real youtube id BEFORE reaching yt-dlp.
     if (!isSafeVideoId(videoId)) {
       const failure: YtDlpFailure = {
@@ -454,23 +507,26 @@ export class YtDlpSource {
     }
 
     const { urlCache } = getYtDlpState();
+    const cacheKey = `${videoId}:${quality}`;
 
-    // Cache hit → reuse the previously extracted raw URL without a new spawn.
-    const cached = urlCache.get(videoId);
+    // Cache hit → reuse the previously extracted raw URL for this quality tier.
+    const cached = urlCache.get(cacheKey);
     if (cached) return this.proxyResult(cached);
 
     return shareInflight(
       "ytdlp:getStream",
-      videoId,
+      cacheKey,
       async () => {
-        const recheck = urlCache.get(videoId);
+        const recheck = urlCache.get(cacheKey);
         if (recheck) return this.proxyResult(recheck);
 
+        const formatSelector =
+          quality === "low" ? YTDLP_FORMAT_LOW : YTDLP_FORMAT_BEST;
         const startMs = Date.now();
         const spawn = await this.run(
           [
             "-f",
-            "bestaudio/best",
+            formatSelector,
             "-g",
             rawStreamUrl(videoId),
             "--skip-download",
@@ -512,8 +568,9 @@ export class YtDlpSource {
           return { url: "", format: "", expiresSec: 0, source: "ytdlp", failure };
         }
 
-        // Persist the raw URL so a repeated getStream for this video skips the spawn.
-        urlCache.set(videoId, rawUrl);
+        // Persist the raw URL keyed by videoId + quality so repeated requests
+        // skip the spawn without mixing best and low tiers.
+        urlCache.set(cacheKey, rawUrl);
         return this.proxyResult(rawUrl);
       },
       { onJoin: () => bumpCounter("streamInflightJoins") },
@@ -531,15 +588,7 @@ export class YtDlpSource {
 
   /** Wraps a raw streaming URL into a proxied, mime-typed result. */
   private proxyResult(rawUrl: string): YtDlpStreamResult {
-    // Best-effort mime by itag in the query: 140/141 are m4a AAC; anything else
-    // (251/250 bestaudio default) is webm/opus.
-    let format = MIME_WEBM;
-    try {
-      const itag = new URL(rawUrl).searchParams.get("itag");
-      if (itag === "140" || itag === "141") format = MIME_MP4;
-    } catch {
-      // Unparseable URL — keep the default format.
-    }
+    const format = inferAudioMimeFromUrl(rawUrl);
     return {
       url: buildProxyUrl(rawUrl, format),
       format,
@@ -559,7 +608,10 @@ export class YtDlpSource {
    * produced nothing usable). Callers should treat an empty `url` as a typed
    * failure with `source: 'ytdlp'` and fail over.
    */
-  async resolveStreamFor(track: Track): Promise<YtDlpResolved> {
+  async resolveStreamFor(
+    track: Track,
+    quality: "best" | "low" = "best",
+  ): Promise<YtDlpResolved> {
     const title = cleanTitle(track.title || "");
     const artist = cleanArtist(track.artist || "");
     const query = `${title} ${artist}`.trim();
@@ -601,7 +653,7 @@ export class YtDlpSource {
     }
 
     const hit = picked.item;
-    const stream = await this.getStream(hit.videoId);
+    const stream = await this.getStream(hit.videoId, { quality });
     return {
       url: stream.url,
       format: stream.format,
