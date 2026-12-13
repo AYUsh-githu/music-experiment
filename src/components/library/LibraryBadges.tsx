@@ -31,6 +31,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { getFavorites, getHistory, getPlaylists } from "@/lib/client/db";
+import { subscribeFavoritesBus } from "@/lib/client/favoritesStore";
 import { LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
 import { Trophy } from "@/components/ui/icons";
 import AnimatedNumber from "@/components/ui/AnimatedNumber";
@@ -165,6 +166,9 @@ export default function LibraryBadges() {
     // another tab appears here without a reload. Both are the same events the
     // library tabs already listen to — no new subscription surface.
     window.addEventListener(LIBRARY_UPDATED_EVENT, load);
+    const unsubFavorites = subscribeFavoritesBus(() => {
+      void load();
+    });
     const onStorage = (e: StorageEvent) => {
       if (e.key !== null && !e.key.startsWith("sonic.")) return;
       void load();
@@ -173,6 +177,7 @@ export default function LibraryBadges() {
     return () => {
       cancelled = true;
       window.removeEventListener(LIBRARY_UPDATED_EVENT, load);
+      unsubFavorites();
       window.removeEventListener("storage", onStorage);
     };
   }, []);

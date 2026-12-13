@@ -32,6 +32,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getFavorites, getHistory, getPlaylists } from "@/lib/client/db";
+import { subscribeFavoritesBus } from "@/lib/client/favoritesStore";
 import { LIBRARY_UPDATED_EVENT } from "@/lib/client/PlayerContext";
 import { useDeferredLoading } from "@/hooks/useDeferredLoading";
 import { motion } from "framer-motion";
@@ -133,6 +134,9 @@ export default function LibraryRouteHero({
     // Same signals the library tabs revalidate on. Both are cheap and already
     // consumed elsewhere on the page; this adds no new event type.
     window.addEventListener(LIBRARY_UPDATED_EVENT, load);
+    const unsubFavorites = subscribeFavoritesBus(() => {
+      void load();
+    });
     const onStorage = (e: StorageEvent) => {
       if (e.key !== null && !e.key.startsWith("sonic.")) return;
       void load();
@@ -141,6 +145,7 @@ export default function LibraryRouteHero({
     return () => {
       cancelled = true;
       window.removeEventListener(LIBRARY_UPDATED_EVENT, load);
+      unsubFavorites();
       window.removeEventListener("storage", onStorage);
     };
   }, [refreshKey]);

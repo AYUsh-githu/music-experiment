@@ -27,10 +27,12 @@ import {
   deletePlaylist,
   addToPlaylist,
   removeFromPlaylist,
-  toggleFavorite,
-  FAVORITES_UPDATED_EVENT,
 } from "@/lib/client/db";
 import type { Playlist } from "@/lib/client/db";
+import {
+  subscribeFavoritesBus,
+  toggleFavoriteInStore,
+} from "@/lib/client/favoritesStore";
 import TrackRow from "@/components/track/TrackRow";
 import { ActionRow } from "@/components/library/ActionRow";
 import { PlaylistCard } from "@/components/library/PlaylistCard";
@@ -250,16 +252,27 @@ export default function LibraryPage() {
   // message) — otherwise a zero-result search would render as if untouched.
   const [addTouched, setAddTouched] = useState(false);
 
+  const [favReadGate] = useState(() => {
+    let seq = 0;
+    return {
+      begin: () => ++seq,
+      isCurrent: (id: number) => id === seq,
+    };
+  });
   const loadFavorites = useCallback(async () => {
+    const seq = favReadGate.begin();
     try {
-      setFavorites(await getFavorites());
+      const next = await getFavorites();
+      if (!favReadGate.isCurrent(seq)) return;
+      setFavorites(next);
       setErrors((e) => ({ ...e, favorites: undefined }));
     } catch {
+      if (!favReadGate.isCurrent(seq)) return;
       // A failed read surfaces as a per-section retry, never a blank page.
       setFavorites([]);
       setErrors((e) => ({ ...e, favorites: true }));
     }
-  }, []);
+  }, [favReadGate]);
   const loadPlaylists = useCallback(async () => {
     try {
       setPlaylists(await getPlaylists());
@@ -366,13 +379,15 @@ export default function LibraryPage() {
     };
     window.addEventListener("focus", revalidate);
     window.addEventListener(LIBRARY_UPDATED_EVENT, revalidate);
-    window.addEventListener(FAVORITES_UPDATED_EVENT, revalidate);
     window.addEventListener("storage", onStorage);
+    const unsubFavorites = subscribeFavoritesBus(() => {
+      void loadFavorites();
+    });
     return () => {
       window.removeEventListener("focus", revalidate);
       window.removeEventListener(LIBRARY_UPDATED_EVENT, revalidate);
-      window.removeEventListener(FAVORITES_UPDATED_EVENT, revalidate);
       window.removeEventListener("storage", onStorage);
+      unsubFavorites();
     };
   }, [loadFavorites, loadPlaylists, loadHistory]);
 
@@ -396,21 +411,18 @@ export default function LibraryPage() {
 
   /* ----------------------------- Favorites ----------------------------- */
 
-  const handleToggleFavorite = useCallback(
-    async (track: Track) => {
-      try {
-        await toggleFavorite(track);
-      } catch (err) {
-        // A failed write must say so: otherwise the heart looks like it worked
-        // until the very next reload silently brings the track back.
-        console.warn("[library] favorite toggle failed:", err);
-        toast.error("Couldn't update favorites. Please try again.");
-        return;
-      }
-      await loadFavorites();
-    },
-    [loadFavorites],
-  );
+  const handleToggleFavorite = useCallback(async (track: Track) => {
+    try {
+      // toggleFavoriteInStore triggers FAVORITES_UPDATED_EVENT (+ BroadcastChannel),
+      // so subscribeFavoritesBus handles the single loadFavorites() refresh.
+      await toggleFavoriteInStore(track);
+    } catch (err) {
+      // A failed write must say so: otherwise the heart looks like it worked
+      // until the very next reload silently brings the track back.
+      console.warn("[library] favorite toggle failed:", err);
+      toast.error("Couldn't update favorites. Please try again.");
+    }
+  }, []);
 
   /* ----------------------------- Playlists ----------------------------- */
 
@@ -1091,7 +1103,6 @@ export default function LibraryPage() {
                         index,
                       )
                     }
-                    onFavoriteToggled={() => void loadFavorites()}
                   />
                 ) : (
                   <EmptyState

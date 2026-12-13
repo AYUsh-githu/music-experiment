@@ -19,14 +19,22 @@ import {
  * every surface listens via `FAVORITES_UPDATED_EVENT` (+ BroadcastChannel).
  */
 
-let favoriteIds: Set<string> = new Set();
-let loadedOnce = false;
-let loadPromise: Promise<void> | null = null;
-let listenersBound = false;
-const listeners = new Set<() => void>();
+const EMPTY_SET: ReadonlySet<string> = new Set();
 
-function emit(): void {
-  for (const fn of listeners) fn();
+export interface FavoritesStoreDeps {
+  load: () => Promise<readonly string[]>;
+  subscribeBus?: (
+    onEvent: (detail?: FavoritesUpdatedDetail) => void
+  ) => () => void;
+}
+
+export interface FavoritesStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: (trackId: string) => boolean;
+  getIdsSnapshot: () => ReadonlySet<string>;
+  getServerSnapshot: () => boolean;
+  refresh: () => Promise<void>;
+  destroy: () => void;
 }
 
 function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -37,94 +45,219 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return true;
 }
 
-function applyDetail(detail: FavoritesUpdatedDetail | undefined): void {
-  if (!detail) return;
+function applyPatchToSet(
+  target: Set<string>,
+  detail: FavoritesUpdatedDetail
+): Set<string> {
   if ("cleared" in detail && detail.cleared) {
-    if (favoriteIds.size === 0) return;
-    favoriteIds = new Set();
-    emit();
-    return;
+    return new Set();
   }
   if ("trackId" in detail && typeof detail.trackId === "string") {
-    const currentlyHas = favoriteIds.has(detail.trackId);
-    if (detail.favorited === currentlyHas) return;
-    const next = new Set(favoriteIds);
     if (detail.favorited) {
-      next.add(detail.trackId);
+      target.add(detail.trackId);
     } else {
-      next.delete(detail.trackId);
+      target.delete(detail.trackId);
     }
-    favoriteIds = next;
-    emit();
   }
+  return target;
 }
 
-export async function refreshFavorites(): Promise<void> {
-  if (loadPromise) return loadPromise;
-  loadPromise = (async () => {
-    try {
-      const ids = await getFavoriteIds();
-      const next = new Set<string>(ids);
-      if (!setsEqual(favoriteIds, next)) {
-        favoriteIds = next;
-        emit();
-      }
-    } finally {
-      loadPromise = null;
+export function createFavoritesStore(deps: FavoritesStoreDeps): FavoritesStore {
+  let favoriteIds: ReadonlySet<string> = EMPTY_SET;
+  let loadedOnce = false;
+  let loadPromise: Promise<void> | null = null;
+  let busUnsub: (() => void) | null = null;
+  let inFlightLoad = false;
+  let pendingPatches: (FavoritesUpdatedDetail | undefined)[] = [];
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    for (const fn of [...listeners]) fn();
+  };
+
+  const applyDetail = (detail: FavoritesUpdatedDetail | undefined) => {
+    if (!detail) {
+      void refresh();
+      return;
     }
-  })();
-  return loadPromise;
-}
+    if (inFlightLoad) {
+      pendingPatches.push(detail);
+    }
+    if ("cleared" in detail && detail.cleared) {
+      if (favoriteIds.size === 0) return;
+      favoriteIds = EMPTY_SET;
+      emit();
+      return;
+    }
+    if ("trackId" in detail && typeof detail.trackId === "string") {
+      const currentlyHas = favoriteIds.has(detail.trackId);
+      if (detail.favorited === currentlyHas) return;
+      const next = new Set(favoriteIds);
+      if (detail.favorited) {
+        next.add(detail.trackId);
+      } else {
+        next.delete(detail.trackId);
+      }
+      favoriteIds = next;
+      emit();
+    }
+  };
 
-function ensureInit(): void {
-  if (typeof window === "undefined") return;
-  if (!listenersBound) {
-    listenersBound = true;
-    try {
-      window.addEventListener(FAVORITES_UPDATED_EVENT, (ev: Event) => {
-        const custom = ev as CustomEvent<FavoritesUpdatedDetail | undefined>;
-        if (custom.detail) {
-          applyDetail(custom.detail);
-        } else {
-          void refreshFavorites();
+  const onBusEvent = (detail?: FavoritesUpdatedDetail) => {
+    if (!detail) {
+      if (inFlightLoad) pendingPatches.push(undefined);
+      void refresh();
+      return;
+    }
+    applyDetail(detail);
+  };
+
+  const ensureBus = () => {
+    if (busUnsub || !deps.subscribeBus) return;
+    busUnsub = deps.subscribeBus(onBusEvent);
+  };
+
+  const refresh = async (): Promise<void> => {
+    if (loadPromise) return loadPromise;
+    inFlightLoad = true;
+    pendingPatches = [];
+    loadPromise = (async () => {
+      try {
+        const ids = await deps.load();
+        let merged = new Set<string>(ids);
+        let sawGenericEvent = false;
+        for (const patch of pendingPatches) {
+          if (!patch) {
+            sawGenericEvent = true;
+            continue;
+          }
+          merged = applyPatchToSet(merged, patch);
         }
-      });
-    } catch {
-      // CustomEvent listener failed — fall back to direct toggle paths.
-    }
-    try {
-      if (typeof BroadcastChannel !== "undefined") {
-        const ch = new BroadcastChannel("sonic:favorites");
-        ch.addEventListener("message", (ev: MessageEvent<FavoritesUpdatedDetail>) => {
-          applyDetail(ev.data);
-        });
+        if (!setsEqual(favoriteIds, merged)) {
+          favoriteIds = merged.size === 0 ? EMPTY_SET : merged;
+          emit();
+        }
+        if (sawGenericEvent) {
+          // A detail-less invalidation arrived while the read was in flight;
+          // run one follow-up read after settling so nothing is missed.
+          loadPromise = null;
+          inFlightLoad = false;
+          await refresh();
+        }
+      } finally {
+        inFlightLoad = false;
+        pendingPatches = [];
+        loadPromise = null;
       }
-    } catch {
-      // Cross-tab BroadcastChannel is optional.
-    }
-  }
-  if (!loadedOnce) {
-    loadedOnce = true;
-    void refreshFavorites();
-  }
-}
+    })();
+    return loadPromise;
+  };
 
-function subscribe(listener: () => void): () => void {
-  ensureInit();
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
+  const ensureInit = () => {
+    ensureBus();
+    if (!loadedOnce) {
+      loadedOnce = true;
+      void refresh();
+    }
+  };
+
+  const subscribe = (listener: () => void): (() => void) => {
+    ensureInit();
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0 && busUnsub) {
+        busUnsub();
+        busUnsub = null;
+        loadedOnce = false;
+      }
+    };
+  };
+
+  const getSnapshot = (trackId: string): boolean =>
+    trackId ? favoriteIds.has(trackId) : false;
+
+  const getIdsSnapshot = (): ReadonlySet<string> => favoriteIds;
+
+  const getServerSnapshot = (): boolean => false;
+
+  const destroy = (): void => {
+    listeners.clear();
+    if (busUnsub) {
+      busUnsub();
+      busUnsub = null;
+    }
+    loadedOnce = false;
+    inFlightLoad = false;
+    pendingPatches = [];
+  };
+
+  return {
+    subscribe,
+    getSnapshot,
+    getIdsSnapshot,
+    getServerSnapshot,
+    refresh,
+    destroy,
   };
 }
 
-const getServerSnapshot = () => false;
+/**
+ * Subscribe to both same-tab (`FAVORITES_UPDATED_EVENT`) and cross-tab
+ * (`BroadcastChannel("sonic:favorites")`) favorite mutation events.
+ */
+export function subscribeFavoritesBus(
+  onEvent: (detail?: FavoritesUpdatedDetail) => void
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const cleanups: (() => void)[] = [];
+  try {
+    const onWindowEvent = (ev: Event) => {
+      const custom = ev as CustomEvent<FavoritesUpdatedDetail | undefined>;
+      onEvent(custom.detail);
+    };
+    window.addEventListener(FAVORITES_UPDATED_EVENT, onWindowEvent);
+    cleanups.push(() =>
+      window.removeEventListener(FAVORITES_UPDATED_EVENT, onWindowEvent)
+    );
+  } catch {
+    // CustomEvent listener failed — fall back cleanly.
+  }
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel("sonic:favorites");
+      const onMessage = (ev: MessageEvent<FavoritesUpdatedDetail>) => {
+        onEvent(ev.data);
+      };
+      ch.addEventListener("message", onMessage);
+      cleanups.push(() => {
+        ch.removeEventListener("message", onMessage);
+        ch.close();
+      });
+    }
+  } catch {
+    // Cross-tab BroadcastChannel is optional.
+  }
+  return () => {
+    for (const fn of cleanups) fn();
+  };
+}
+
+const defaultStore = createFavoritesStore({
+  load: getFavoriteIds,
+  subscribeBus: subscribeFavoritesBus,
+});
+
+export async function refreshFavorites(): Promise<void> {
+  return defaultStore.refresh();
+}
 
 /** Subscribe to whether `trackId` is currently favorited. SSR snapshot is `false`. */
 export function useIsFavorite(trackId: string): boolean {
   return useSyncExternalStore(
-    subscribe,
-    () => (trackId ? favoriteIds.has(trackId) : false),
-    getServerSnapshot,
+    defaultStore.subscribe,
+    () => defaultStore.getSnapshot(trackId),
+    defaultStore.getServerSnapshot
   );
 }
 

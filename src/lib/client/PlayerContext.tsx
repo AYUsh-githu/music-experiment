@@ -112,6 +112,11 @@ const PREFETCH_CACHE_MAX = 8;
 /** Max seeds radio appends per queue fill (plan §4.1). */
 const RADIO_SEED_CAP = 15;
 
+/** Generate an integer 32-bit seed outside the pure reducer. */
+function makeSeed(): number {
+  return Math.floor(Math.random() * 0x1_0000_0000);
+}
+
 /* -------------------------------------------------------------------------- */
 /* Context & hook                                                             */
 /* -------------------------------------------------------------------------- */
@@ -326,7 +331,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         // Guard infinite loop: with zero usable seeds, stop cleanly rather than
         // re-triggering radio for the same end.
         if (seeds.length === 0) return false;
-        dispatch({ type: "RADIO_SEEDS", seeds });
+        dispatch({ type: "RADIO_SEEDS", seeds, seed: makeSeed() });
         return true;
       } catch {
         // A network/server failure must never loop; fall back to a clean stop.
@@ -345,9 +350,16 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
    */
   const forwardOrRadio = useCallback(() => {
     const s = stateRef.current;
-    const idx = computeForwardIndex(s.currentIndex, s.queue.length, s.repeat, s.shuffle);
-    if (idx !== -1) {
-      dispatch({ type: "NEXT" });
+    const hasPassWrap = s.repeat === "all" && s.queue.length > 0;
+    const idx = computeForwardIndex(
+      s.currentIndex,
+      s.queue.length,
+      s.repeat,
+      s.shuffle,
+      s.shuffleOrder
+    );
+    if (idx !== -1 || hasPassWrap) {
+      dispatch({ type: "NEXT", seed: makeSeed() });
       return;
     }
     const ended =
@@ -356,7 +368,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         : null;
     if (!settingsRef.current.radio || !ended) {
       setProgress(0);
-      dispatch({ type: "NEXT" }); // repeat off + radio off -> stop (existing path)
+      dispatch({ type: "NEXT", seed: makeSeed() }); // repeat off + radio off -> stop (existing path)
       return;
     }
     void radioContinue(ended);
@@ -536,12 +548,17 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   // re-running React effects or subscribing consumers to progress ticks.
   const maybePrefetchNext = useCallback((currentSec: number) => {
     const s = stateRef.current;
-    const { duration, currentIndex, queue, repeat, shuffle } = s;
+    const { duration, currentIndex, queue, repeat, shuffle, shuffleOrder } = s;
     if (duration <= 0 || currentSec < 0.7 * duration) return;
-    // Under shuffle the "next" pick is random on every draw, so prefetching one
-    // candidate would be near-certainly wrong. With shuffle on, skip prefetch.
-    if (shuffle) return;
-    const nextIdx = computeForwardIndex(currentIndex, queue.length, repeat, shuffle);
+    // Shuffle now uses a deterministic per-pass shuffleOrder, so nextIdx is known
+    // and can be prefetched safely too.
+    const nextIdx = computeForwardIndex(
+      currentIndex,
+      queue.length,
+      repeat,
+      shuffle,
+      shuffleOrder
+    );
     if (nextIdx === -1) return;
     const nextTrack = queue[nextIdx];
     if (!nextTrack) return;
@@ -742,7 +759,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   }, []);
 
   const playQueue = useCallback((tracks: Track[], index: number) => {
-    dispatch({ type: "PLAY_QUEUE", tracks, index });
+    dispatch({ type: "PLAY_QUEUE", tracks, index, seed: makeSeed() });
   }, []);
 
   // Route both single-track and queue playback into this player via the bridge.
@@ -765,7 +782,19 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       // it on its first resume (reload-restore is not a fresh play intent).
       const restored = snap.queue[snap.currentIndex];
       if (restored) restoredPlayingIdRef.current = restored.id;
-      dispatch({ type: "SET_QUEUE", queue: snap.queue, currentIndex: snap.currentIndex });
+      const repeat =
+        snap.repeat === "off" || snap.repeat === "all" || snap.repeat === "one"
+          ? snap.repeat
+          : undefined;
+      const shuffle = typeof snap.shuffle === "boolean" ? snap.shuffle : undefined;
+      dispatch({
+        type: "SET_QUEUE",
+        queue: snap.queue,
+        currentIndex: snap.currentIndex,
+        repeat,
+        shuffle,
+        seed: makeSeed(),
+      });
       return;
     }
     persistReadyRef.current = true;
@@ -869,7 +898,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   const closePlayer = useCallback(() => dispatch({ type: "CLOSE_PLAYER" }), []);
 
   const addToQueue = useCallback((track: Track) => {
-    dispatch({ type: "ADD_TO_QUEUE", track });
+    dispatch({ type: "ADD_TO_QUEUE", track, seed: makeSeed() });
   }, []);
 
   const playNext = useCallback((track: Track) => {
@@ -885,7 +914,10 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   }, []);
 
   const toggleRepeat = useCallback(() => dispatch({ type: "CYCLE_REPEAT" }), []);
-  const toggleShuffle = useCallback(() => dispatch({ type: "TOGGLE_SHUFFLE" }), []);
+  const toggleShuffle = useCallback(
+    () => dispatch({ type: "TOGGLE_SHUFFLE", seed: makeSeed() }),
+    []
+  );
 
   const setVolume = useCallback((volume: number) => {
     dispatch({ type: "SET_VOLUME", volume });
@@ -900,7 +932,13 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
    */
   const nextTrack = useCallback((): Track | null => {
     const s = stateRef.current;
-    const idx = computeForwardIndex(s.currentIndex, s.queue.length, s.repeat, s.shuffle);
+    const idx = computeForwardIndex(
+      s.currentIndex,
+      s.queue.length,
+      s.repeat,
+      s.shuffle,
+      s.shuffleOrder
+    );
     if (idx === -1) return null;
     return s.queue[idx];
   }, []);
