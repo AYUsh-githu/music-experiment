@@ -61,6 +61,10 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { usePlayer } from "@/lib/client/PlayerContext";
 import { useFocusTrap } from "@/lib/client/useFocusTrap";
+import {
+  SHORTCUTS_PASSTHROUGH_ATTR,
+  SHORTCUTS_PASSTHROUGH_VALUE,
+} from "@/lib/client/shortcutGuard";
 import EqualizerBars from "@/components/ui/EqualizerBars";
 import SwipeableRow from "@/components/player/SwipeableRow";
 import { useScrollLock } from "./useScrollLock";
@@ -161,6 +165,7 @@ export default function QueueDrawer({ open, onClose }: QueueDrawerProps) {
             role="dialog"
             aria-modal="true"
             aria-label="Queue"
+            {...{ [SHORTCUTS_PASSTHROUGH_ATTR]: SHORTCUTS_PASSTHROUGH_VALUE }}
             initial={initial}
             animate={animateTo}
             exit={exit}

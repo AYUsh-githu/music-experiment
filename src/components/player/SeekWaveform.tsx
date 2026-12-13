@@ -33,6 +33,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import { readPosition } from "@/lib/client/useTrackPosition";
+import { OWNED_KEYS_ATTR } from "@/lib/client/shortcutGuard";
 import {
   barEnergy,
   prepareHiDpiCanvas,
@@ -230,15 +231,19 @@ export default function SeekWaveform({
     const current = readPosition().ratio;
     if (e.key === "ArrowRight" || e.key === "ArrowUp") {
       e.preventDefault();
+      e.stopPropagation();
       commit(Math.min(1, current + step / duration));
     } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
       e.preventDefault();
+      e.stopPropagation();
       commit(Math.max(0, current - step / duration));
     } else if (e.key === "Home") {
       e.preventDefault();
+      e.stopPropagation();
       commit(0);
     } else if (e.key === "End") {
       e.preventDefault();
+      e.stopPropagation();
       commit(1);
     }
   };
@@ -249,6 +254,7 @@ export default function SeekWaveform({
       role="slider"
       tabIndex={0}
       aria-label="Seek within track"
+      {...{ [OWNED_KEYS_ATTR]: "" }}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(progress * 100)}

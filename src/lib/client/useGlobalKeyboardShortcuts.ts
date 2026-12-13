@@ -20,9 +20,13 @@
  *   R              -> cycle repeat (off -> all -> one)
  *
  * IMPORTANT: we must never steal keys while the user is typing in a form
- * control (input / textarea / select / contenteditable), so we bail early when
- * the event target is one of those. We also ignore held-key repeat (e.repeat)
- * so a finger on Space doesn't spaz playback.
+ * control (input / textarea / select / contenteditable), inside a menu
+ * (`[role="menu"]`), or inside a modal dialog (`[role="dialog"]`) UNLESS that
+ * dialog explicitly opts in with `data-sonic-shortcuts="transport"`. FullPlayer
+ * and QueueDrawer opt in so Space/K/J/L/arrows/M/S/R work while viewing Now
+ * Playing or the queue; confirmation modals, command palettes, and context
+ * menus stay guarded. We also ignore held-key repeat (e.repeat) so a finger
+ * on Space doesn't spaz playback.
  *
  * DOUBLE-FIRE FIXES:
  *   - Space is the native activation key of whatever button or link has focus.
@@ -42,39 +46,18 @@
 import { useEffect, useRef } from "react";
 import { usePlayer } from "./PlayerContext";
 import { getProgress } from "./progressStore";
+import {
+  OWNED_KEYS_ATTR,
+  SHORTCUTS_PASSTHROUGH_ATTR,
+  shouldIgnoreShortcutTarget,
+} from "./shortcutGuard";
 
 /** Seconds jumped per arrow / J / L press. */
 const SEEK_STEP = 10;
 /** Volume delta per ArrowUp/ArrowDown press, as a fraction of full (0.05 = 5%). */
 const VOLUME_STEP = 0.05;
 
-/**
- * Attribute a control sets when it fully owns keyboard input while focused
- * (seek bar, volume slider). The global handler then stands down for ALL keys.
- */
-export const OWNED_KEYS_ATTR = "data-sonic-keys";
-
-/**
- * Containers that manage their own keyboard interaction (roving focus, Escape
- * to close). One pre-built selector string rather than an inline literal, so the
- * attribute quoting stays readable.
- */
-const MENU_ROLES = '[role="dialog"], [role="menu"]';
-
-/**
- * Returns true when the key event originated from a place whose keys belong to
- * the user: a text control, a contenteditable region, or a dialog/menu that
- * runs its own roving focus.
- */
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (target.isContentEditable) return true;
-  // An open dialog/menu owns arrow keys and Escape; playback keys would fight
-  // its focus management.
-  return target.closest(MENU_ROLES) !== null;
-}
+export { OWNED_KEYS_ATTR, SHORTCUTS_PASSTHROUGH_ATTR };
 
 /** True when the focused control declared that it owns its keyboard input. */
 function ownsKeyboard(target: EventTarget | null): boolean {
@@ -138,9 +121,9 @@ export function useGlobalKeyboardShortcuts(): void {
     const volumeDown = () => setVolume(Math.max(0, volumeRef.current - VOLUME_STEP));
 
     const onKeyDown = (e: KeyboardEvent) => {
-      // Never steal keys the user is typing / editing with, or that an open
-      // dialog or menu is steering.
-      if (isEditableTarget(e.target)) return;
+      // Never steal keys from form fields, context menus, or non-opted dialogs.
+      const elTarget = e.target instanceof HTMLElement ? e.target : null;
+      if (shouldIgnoreShortcutTarget(elTarget)) return;
       // A control that owns its keys (seek bar, volume slider) keeps them.
       if (ownsKeyboard(e.target)) return;
       // Something already handled this key (e.g. a menu consuming Escape).

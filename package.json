@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "qa": "tsx scripts/qa-logic.ts && tsx scripts/qa-match.ts && tsx scripts/qa-inflight.ts && tsx scripts/qa-querycache.ts",
+    "qa": "tsx scripts/qa-logic.ts && tsx scripts/qa-match.ts && tsx scripts/qa-inflight.ts && tsx scripts/qa-querycache.ts && tsx scripts/qa-shortcuts.ts",
     "perf:baseline": "node scripts/perf-baseline.mjs",
     "bench:sources": "tsx scripts/bench-sources.ts",
     "ytdlp:doctor": "node scripts/ytdlp.mjs doctor",

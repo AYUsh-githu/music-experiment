@@ -22,6 +22,10 @@ import { usePlayerProgress } from "@/lib/client/progressStore";
 import { useIsFavorite, toggleFavoriteInStore } from "@/lib/client/favoritesStore";
 import { useLyrics } from "@/lib/client/LyricsProvider";
 import { useFocusTrap } from "@/lib/client/useFocusTrap";
+import {
+  SHORTCUTS_PASSTHROUGH_ATTR,
+  SHORTCUTS_PASSTHROUGH_VALUE,
+} from "@/lib/client/shortcutGuard";
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import AmbientNowPlaying from "@/components/ui/AmbientBackdrop";
 import ProgressBar from "./ProgressBar";
@@ -296,6 +300,7 @@ export default function FullPlayer() {
         role="dialog"
         aria-modal="true"
         aria-label="Now playing"
+        {...{ [SHORTCUTS_PASSTHROUGH_ATTR]: SHORTCUTS_PASSTHROUGH_VALUE }}
         tabIndex={-1}
         // WHY only `fixed`: a fixed element is ALREADY a positioning context for
         // its children, so the `relative` that used to sit here added nothing —
