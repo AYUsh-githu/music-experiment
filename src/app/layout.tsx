@@ -13,9 +13,18 @@ export const metadata: Metadata = {
   title: "Sonic — Free Music Streaming",
   description:
     "A keyless, personal music streaming app. For personal testing/education only.",
-  // Favicon doubles as the touch icon until a proper apple-touch-icon PNG
-  // (180x180) is added to app/.
-  icons: { apple: "/favicon.ico" },
+  icons: {
+    icon: [
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
+  appleWebApp: {
+    capable: true,
+    title: "Sonic",
+    statusBarStyle: "black-translucent",
+  },
 };
 
 /**
