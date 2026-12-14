@@ -1,4 +1,5 @@
-﻿import type { Metadata, Viewport } from "next";
+import type { Metadata, Viewport } from "next";
+import type { ReactNode } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import Shell from "@/components/layout/Shell";
 import AppProviders from "@/components/player/AppProviders";
@@ -73,7 +74,7 @@ export const viewport: Viewport = {
  * It suppresses the warning for that element's own attributes, not for its
  * subtree, so no real hydration mismatch is hidden by it.
  */
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html
       lang="en"
