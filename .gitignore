@@ -45,3 +45,6 @@ scripts/frontend/out/
 
 # Local visual-QA screenshots (regenerated, not source)
 /shots/
+
+# Local yt-dlp binary (bootstrapped via npm run ytdlp:update)
+/bin/yt-dlp*
