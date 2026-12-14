@@ -16,6 +16,11 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { parseLRC, type LyricLine } from "@/lib/client/lyricsParser";
+import {
+  clampNumericParam,
+  parseBoundedOptionalText,
+  parseRequiredTextParam,
+} from "@/lib/server/apiGuard";
 import { TTLCache } from "@/lib/server/cache";
 import { cachedQuery } from "@/lib/server/queryCache";
 import { bumpCounter } from "@/lib/server/telemetry";
@@ -217,19 +222,18 @@ async function resolveFromLrcLib(
 
 export async function GET(request: NextRequest) {
   const sp = request.nextUrl.searchParams;
-  const rawTitle = (sp.get("title") ?? "").trim();
-  const rawArtist = (sp.get("artist") ?? "").trim();
-  const rawAlbum = (sp.get("album") ?? "").trim();
-  const rawDuration = Number(sp.get("duration"));
-
-  if (!rawTitle || !rawArtist) {
-    const err: ApiError = {
-      ok: false,
-      code: "BAD_REQUEST",
-      message: "Missing track title or artist.",
-    };
-    return NextResponse.json(err, { status: 400 });
+  const titleCheck = parseRequiredTextParam(sp.get("title"), "track title");
+  if (!titleCheck.ok) {
+    return NextResponse.json(titleCheck.error, { status: 400 });
   }
+  const artistCheck = parseRequiredTextParam(sp.get("artist"), "artist");
+  if (!artistCheck.ok) {
+    return NextResponse.json(artistCheck.error, { status: 400 });
+  }
+  const rawTitle = titleCheck.value;
+  const rawArtist = artistCheck.value;
+  const rawAlbum = parseBoundedOptionalText(sp.get("album"));
+  const rawDuration = clampNumericParam(sp.get("duration"), 0, 0, 21_600);
 
   const query = buildLyricsQuery(rawTitle, rawArtist, rawAlbum, rawDuration);
   if (!query.title) {

@@ -16,6 +16,7 @@
  * typed 502 and never throws an unhandled rejection.
  */
 import { NextRequest, NextResponse } from "next/server";
+import { clampNumericParam } from "@/lib/server/apiGuard";
 import { cachedQuery } from "@/lib/server/queryCache";
 import { searchTracks, TRENDING_ENRICH_BUDGET_MS } from "@/lib/server/sources/resolver";
 import type { ApiError, Track } from "@/lib/types";
@@ -158,7 +159,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<{ ok: true
   const rawLimit = request.nextUrl.searchParams.get("limit");
   // Optional caller-supplied cap on the final row, clamped into [1, MAX_TRACKS]
   // AFTER reading the shared cache entry so every caller shares one build.
-  const cap = clampLimit(rawLimit);
+  const cap = clampNumericParam(rawLimit, MAX_TRACKS, 1, MAX_TRACKS);
 
   try {
     const start = rotationStart(Date.now());
@@ -195,16 +196,4 @@ export async function GET(request: NextRequest): Promise<NextResponse<{ ok: true
     };
     return NextResponse.json(apiErr, { status: 502 });
   }
-}
-
-/**
- * Parses and clamps the optional `limit` query param into the [1, MAX_TRACKS]
- * window (defaulting to MAX_TRACKS). WHY clamp: a missing/garbage/huge value must
- * not widen the row past the bounded cap — floor keeps an integer for slicing.
- */
-function clampLimit(raw: string | null): number {
-  if (raw === null) return MAX_TRACKS;
-  const parsed = Math.floor(Number(raw));
-  if (!Number.isFinite(parsed)) return MAX_TRACKS;
-  return Math.min(MAX_TRACKS, Math.max(1, parsed));
 }

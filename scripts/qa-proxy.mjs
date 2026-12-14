@@ -1,19 +1,24 @@
 /**
- * qa-proxy.mjs — verifies /api/proxy streaming behavior against local 127.0.0.1
- * HTTP origin servers (loopback is already allowlisted in /api/proxy).
+ * qa-proxy.mjs — verifies /api/proxy streaming & SSRF redirect rules against
+ * local 127.0.0.1 HTTP origin servers on fixed QA ports.
  *
  * Usage:
- *   node scripts/qa-proxy.mjs [baseUrl] [--case=a|b|c|d]
+ *   node scripts/qa-proxy.mjs [baseUrl] [--case=a|b|c|d|e|f|g]
  *
- * Expects the Next.js server to be running (e.g. `npm run dev` on :3000).
- * For case (b) to finish quickly, start the server with PROXY_HEADER_TIMEOUT_MS=2000.
+ * Loopback is restricted by default unless SONIC_PROXY_TEST_ORIGINS lists
+ * the exact host:port test origins (127.0.0.1:4101,127.0.0.1:4102). Start the
+ * dev server with `npm run dev:qa` before running this script.
  */
 import * as http from "node:http";
+
+const PRIMARY_PORT = 4101;
+const SECONDARY_PORT = 4102;
+const UNLISTED_PORT = 4103;
 
 const args = process.argv.slice(2);
 const baseArg = args.find((a) => !a.startsWith("--"));
 const caseArg = args.find((a) => a.startsWith("--case="))?.split("=")[1];
-const BASE = (baseArg ?? "http://localhost:3000").replace(/\/+$/, "");
+const BASE = (baseArg ?? "http://127.0.0.1:3000").replace(/\/+$/, "");
 
 function proxyUrlFor(port, pathStr = "/audio.bin") {
   const host = `http://127.0.0.1:${port}`;
@@ -26,13 +31,12 @@ function proxyUrlFor(port, pathStr = "/audio.bin") {
   );
 }
 
-function startOrigin(handler) {
+function startOriginOnPort(port, handler) {
   return new Promise((resolve, reject) => {
     const server = http.createServer(handler);
     server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      resolve({ server, port: addr.port });
+    server.listen(port, "127.0.0.1", () => {
+      resolve({ server, port });
     });
   });
 }
@@ -47,7 +51,7 @@ function closeOrigin(server) {
 /** (a) Headers immediately, drip bytes > 25s — must stream past 20s without cutoff. */
 async function caseA() {
   let interval;
-  const { server, port } = await startOrigin((_req, res) => {
+  const { server, port } = await startOriginOnPort(PRIMARY_PORT, (_req, res) => {
     res.writeHead(200, { "Content-Type": "audio/mpeg", "Accept-Ranges": "bytes" });
     let count = 0;
     interval = setInterval(() => {
@@ -92,8 +96,7 @@ async function caseA() {
 /** (b) Never send headers — must return 504 PROXY_TIMEOUT within header timeout. */
 async function caseB() {
   const openRes = [];
-  const { server, port } = await startOrigin((_req, res) => {
-    // Intentionally never writeHead or end.
+  const { server, port } = await startOriginOnPort(PRIMARY_PORT, (_req, res) => {
     openRes.push(res);
   });
 
@@ -130,7 +133,7 @@ async function caseC() {
   });
   let interval;
 
-  const { server, port } = await startOrigin((req, res) => {
+  const { server, port } = await startOriginOnPort(PRIMARY_PORT, (req, res) => {
     res.writeHead(200, { "Content-Type": "audio/mpeg" });
     res.write(Buffer.alloc(1024, 0x41));
     interval = setInterval(() => {
@@ -154,7 +157,7 @@ async function caseC() {
       throw new Error(`expected 200, got ${res.status}`);
     }
     const reader = res.body.getReader();
-    await reader.read(); // read first chunk
+    await reader.read();
     ac.abort();
     await reader.cancel().catch(() => {});
 
@@ -173,10 +176,8 @@ async function caseC() {
 
 /** (d) Range request returns 206 Partial Content with Content-Range and exact slice. */
 async function caseD() {
-  const payload = Buffer.from(
-    Array.from({ length: 100 }, (_, i) => i),
-  );
-  const { server, port } = await startOrigin((req, res) => {
+  const payload = Buffer.from(Array.from({ length: 100 }, (_, i) => i));
+  const { server, port } = await startOriginOnPort(PRIMARY_PORT, (req, res) => {
     const range = req.headers.range;
     if (range === "bytes=10-19") {
       const slice = payload.subarray(10, 20);
@@ -217,10 +218,99 @@ async function caseD() {
   }
 }
 
-const CASES = { a: caseA, b: caseB, c: caseC, d: caseD };
+/** (e) Loopback target on an unlisted port gets 400 FORBIDDEN_HOST without connecting. */
+async function caseE() {
+  let hit = false;
+  const { server, port } = await startOriginOnPort(UNLISTED_PORT, (_req, res) => {
+    hit = true;
+    res.writeHead(200);
+    res.end("secret");
+  });
+
+  try {
+    const res = await fetch(proxyUrlFor(port));
+    const body = await res.json().catch(() => null);
+    if (res.status !== 400 || body?.code !== "FORBIDDEN_HOST") {
+      throw new Error(`expected 400 FORBIDDEN_HOST, got ${res.status} ${JSON.stringify(body)}`);
+    }
+    if (hit) {
+      throw new Error("unlisted loopback origin was unexpectedly contacted");
+    }
+    console.log(`PASS (e): unlisted loopback port ${port} blocked with 400 FORBIDDEN_HOST`);
+  } finally {
+    await closeOrigin(server);
+  }
+}
+
+/** (f) 302 from an allowed origin to a disallowed host is NOT followed. */
+async function caseF() {
+  let disallowedHit = false;
+  const target = await startOriginOnPort(UNLISTED_PORT, (_req, res) => {
+    disallowedHit = true;
+    res.writeHead(200);
+    res.end("should never reach");
+  });
+  const origin = await startOriginOnPort(PRIMARY_PORT, (_req, res) => {
+    res.writeHead(302, {
+      Location: `http://127.0.0.1:${UNLISTED_PORT}/forbidden`,
+    });
+    res.end();
+  });
+
+  try {
+    const res = await fetch(proxyUrlFor(PRIMARY_PORT));
+    const body = await res.json().catch(() => null);
+    if (res.status !== 400 || body?.code !== "FORBIDDEN_HOST") {
+      throw new Error(`expected 400 FORBIDDEN_HOST, got ${res.status} ${JSON.stringify(body)}`);
+    }
+    if (disallowedHit) {
+      throw new Error("proxy followed 302 to disallowed target");
+    }
+    console.log("PASS (f): 302 to disallowed host blocked with 400 FORBIDDEN_HOST");
+  } finally {
+    await closeOrigin(origin.server);
+    await closeOrigin(target.server);
+  }
+}
+
+/** (g) 302 from an allowed origin to another allowed test origin is followed once. */
+async function caseG() {
+  let targetHits = 0;
+  const expected = Buffer.from("redirected-audio-bytes");
+  const target = await startOriginOnPort(SECONDARY_PORT, (_req, res) => {
+    targetHits += 1;
+    res.writeHead(200, {
+      "Content-Type": "audio/mpeg",
+      "Content-Length": String(expected.length),
+    });
+    res.end(expected);
+  });
+  const origin = await startOriginOnPort(PRIMARY_PORT, (_req, res) => {
+    res.writeHead(302, {
+      Location: `http://127.0.0.1:${SECONDARY_PORT}/final.mp3`,
+    });
+    res.end();
+  });
+
+  try {
+    const res = await fetch(proxyUrlFor(PRIMARY_PORT));
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (res.status !== 200 || !bytes.equals(expected) || targetHits !== 1) {
+      throw new Error(
+        `expected 200 with redirected payload (hits=${targetHits}), got ${res.status} bytes=${bytes.toString()}`,
+      );
+    }
+    console.log("PASS (g): 302 to allowed test origin followed once cleanly");
+  } finally {
+    await closeOrigin(origin.server);
+    await closeOrigin(target.server);
+  }
+}
+
+const CASES = { a: caseA, b: caseB, c: caseC, d: caseD, e: caseE, f: caseF, g: caseG };
 
 async function main() {
-  const toRun = caseArg ? [caseArg] : ["a", "b", "c", "d"];
+  const toRun = caseArg ? [caseArg] : ["a", "b", "c", "d", "e", "f", "g"];
   for (const key of toRun) {
     const fn = CASES[key];
     if (!fn) throw new Error(`Unknown case: ${key}`);

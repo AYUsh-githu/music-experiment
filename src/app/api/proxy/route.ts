@@ -16,6 +16,11 @@ import { NextRequest, NextResponse } from "next/server";
 import type { ApiError } from "@/lib/types";
 import { TTLCache } from "@/lib/server/cache";
 import { invalidateStreamByTag } from "@/lib/server/sources/resolver";
+import {
+  loadProxyPolicy,
+  validateProxyUrl,
+  type ProxyPolicy,
+} from "@/lib/server/proxyPolicy";
 
 /** Non-browser UA so origin servers don't block on anti-bot heuristics. */
 const PROXY_UA = "Mozilla/5.0";
@@ -24,6 +29,8 @@ const PROXY_UA = "Mozilla/5.0";
  *  PROXY_HEADER_TIMEOUT_MS for tests). Cleared as soon as headers arrive so
  *  long-running streams are never cut mid-playback. */
 const DEFAULT_HEADER_TIMEOUT_MS = 20_000;
+const MAX_REDIRECT_HOPS = 3;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /** Max per-request upstream byte range for *.googlevideo.com.
  *  WHY: googlevideo returns HTTP 403 for open-ended (`bytes=0-`), missing-Range,
@@ -110,93 +117,87 @@ function getHeaderTimeoutMs(): number {
 }
 
 /**
- * Hosts the proxy may reach, by hostname suffix/equality. Only HTTPS — except
- * explicit loopback (see below).
- *
- * WHY: SSRF protection. A malicious or confused caller can only spoof hosts that
- * resolve to one of these trusted audio providers — never an internal IP or an
- * arbitrary public host. The allowlist is deny-by-default: anything not listed
- * here is rejected with 400 FORBIDDEN_HOST. Purpose of each allowed host:
- *   - *.googlevideo.com                     — YouTube CDN (audio stream URLs)
- *   - audio-ssl.itunes.apple.com, *.mzstatic.com — iTunes preview audio CDN
- *   - *.saavncdn.com, *.cdn.jio.com, *.jiosaavn.com — Saavn audio CDN hosts
- *   - saavn.dev                             — the saavn.dev API root (if ever
- *                                             proxied for API-backed metadata)
- *   - localhost / 127.0.0.1 (EXACT, not suffix) — the SELF-HOSTED Saavn clone
- *                                             (jiosaavn-api on :3001). WHY: the
- *                                             Saavn source can point at a local
- *                                             dev instance, and the proxy must be
- *                                             able to reach it. These exact
- *                                             loopback names (never a suffix like
- *                                             `.localhost`) keep this tight — an
- *                                             attacker can't slip in an internal
- *                                             LAN host, only the machine's own
- *                                             loopback.
- */
-function isHostnameAllowed(hostname: string): boolean {
-  return (
-    hostname.endsWith(".googlevideo.com") ||
-    hostname === "audio-ssl.itunes.apple.com" ||
-    hostname.endsWith(".mzstatic.com") ||
-    hostname.endsWith(".saavncdn.com") ||
-    hostname.endsWith(".cdn.jio.com") ||
-    hostname.endsWith(".jiosaavn.com") ||
-    hostname === "saavn.dev" ||
-    hostname === "localhost" ||
-    hostname === "127.0.0.1" ||
-    hostname === "[::1]"
-  );
-}
-
-/** Whether a hostname targets this machine's own loopback interface. WHY: loopback
- *  is the only case where we relax the https+443-only rule (the local clone serves
- *  plain http on :3001), and it is safe to do so — loopback can't reach another
- *  LAN host, only this dev machine. */
-function isLoopbackHost(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
-}
-
-/**
  * Defense-in-depth rejects for attacker-controlled URL parts. `path` and
  * `params` are spliced into the origin URL verbatim, so they could smuggle a
  * userinfo (`@host`) or arbitrary port onto an allowlisted hostname. We forbid
  * the characters that enable URL-authority smuggling outright; the final URL is
- * also re-parsed and its true hostname/port re-checked below.
+ * also re-parsed and checked through `validateProxyUrl`.
  */
 function hasForbiddenUrlChars(s: string): boolean {
   return /[@\s\u0000-\u001f\u007f]/.test(s);
 }
 
+type RedirectFetchResult =
+  | { ok: true; response: Response; finalUrl: URL }
+  | { ok: false; response: NextResponse<ApiError> };
+
 /**
- * Validates a reconstructed origin URL for SSRF by re-parsing it and enforcing
- * bounds on the components a hostile caller controls:
- *   - protocol must be https, EXCEPT loopback (localhost/127.0.0.1) which may be
- *     plain http because the self-hosted Saavn clone deviates on it
- *   - no userinfo: `https://host@127.0.0.1:8080/x` would otherwise make the
- *     effective target an internal address while the allowlisted name is merely
- *     a username
- *   - the parsed hostname must satisfy the allowlist
- *   - no custom port (only 443 / empty) so an evil caller can't hit an arbitrary
- *     port on an allowlisted domain — relaxed to permit any port ONLY for the
- *     exact loopback hosts (the local clone binds :3001)
- * Returns the validated URL (what callers should fetch), or null to reject.
+ * Fetches `initialUrl` with `redirect: "manual"` and follows at most
+ * `MAX_REDIRECT_HOPS` redirects, re-validating every resolved `Location` URL
+ * with `validateProxyUrl` before issuing the next request.
  */
-function validateOriginUrl(raw: string): URL | null {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null; // malformed → reject
+async function fetchWithValidatedRedirects(
+  initialUrl: URL,
+  init: Omit<RequestInit, "redirect">,
+  policy: ProxyPolicy,
+): Promise<RedirectFetchResult> {
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+    const res = await fetch(currentUrl, { ...init, redirect: "manual" });
+    if (!REDIRECT_STATUSES.has(res.status)) {
+      return { ok: true, response: res, finalUrl: currentUrl };
+    }
+
+    const location = res.headers.get("location");
+    // Drain/cancel the redirect body so upstream sockets are released cleanly.
+    await res.body?.cancel().catch(() => undefined);
+
+    if (!location || hop === MAX_REDIRECT_HOPS) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            ok: false,
+            code: "PROXY_FAILED",
+            message: "Stream proxy failed",
+          } satisfies ApiError,
+          { status: 502 },
+        ),
+      };
+    }
+
+    let nextRaw: string;
+    try {
+      nextRaw = new URL(location, currentUrl).toString();
+    } catch {
+      return {
+        ok: false,
+        response: forbid(),
+      };
+    }
+
+    const nextAllowed = validateProxyUrl(nextRaw, policy);
+    if (!nextAllowed) {
+      return {
+        ok: false,
+        response: forbid(),
+      };
+    }
+    currentUrl = nextAllowed;
   }
-  const loopback = isLoopbackHost(url.hostname);
-  if (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) return null;
-  if (url.username !== "" || url.password !== "") return null; // no userinfo
-  if (!isHostnameAllowed(url.hostname)) return null;
-  // https:+remote hosts may only use the default 443; loopback may use any port
-  // (the clone serves on :3001). This keeps the remote surface minimal while
-  // allowing the local dev API through.
-  if (!loopback && url.port !== "" && url.port !== "443") return null;
-  return url;
+
+  return {
+    ok: false,
+    response: NextResponse.json(
+      {
+        ok: false,
+        code: "PROXY_FAILED",
+        message: "Stream proxy failed",
+      } satisfies ApiError,
+      { status: 502 },
+    ),
+  };
 }
 
 /**
@@ -217,21 +218,22 @@ export async function GET(request: NextRequest): Promise<Response> {
   // Purely a cache tag, never trusted for anything but eviction.
   const cacheTag = sp.get("ck") ?? "";
 
-  // No arbitrary full URLs: we only assemble from host/path/params, and `host`
-  // itself must still parse to an allowlisted origin on its own. Only the exact
-  // loopback hosts (self-hosted Saavn clone) may be plain http; everything else
-  // must be https.
-  const hostIsLoopback = host.startsWith("http://localhost:") || host.startsWith("http://127.0.0.1:");
-  if (!host.startsWith("https://") && !hostIsLoopback) {
+  const policy = loadProxyPolicy();
+
+  // No arbitrary full URLs: assemble only from host/path/params, and verify
+  // `host` itself passes `isProxyTargetAllowed` (bare origin, no path/query).
+  if (!host || hasForbiddenUrlChars(host)) return forbid();
+  const validatedHost = validateProxyUrl(host, policy);
+  if (
+    !validatedHost ||
+    validatedHost.pathname !== "/" ||
+    validatedHost.search !== "" ||
+    validatedHost.hash !== ""
+  ) {
     return forbid();
   }
-  try {
-    if (!isHostnameAllowed(new URL(host).hostname)) return forbid();
-  } catch {
-    return forbid(); // malformed host → reject
-  }
-  // path/params are attacker-controlled: strip whitespace/controls selectors so
-  // they cannot smuggle URL-authority characters (`@`, whitespace, control).
+  // path/params are attacker-controlled: strip whitespace/controls/userinfo so
+  // they cannot smuggle URL-authority characters.
   if (hasForbiddenUrlChars(path) || hasForbiddenUrlChars(params)) return forbid();
 
   // Reconstruct the absolute origin URL exactly as the source built it. The '?'
@@ -239,9 +241,9 @@ export async function GET(request: NextRequest): Promise<Response> {
   // (common for googlevideo URLs) doesn't gain a trailing '?'.
   const originUrl = params ? `${host}${path}?${params}` : `${host}${path}`;
 
-  // The true SSRF gate: re-parse the WHOLE URL — not just `host` — and verify
-  // hostname + port + no userinfo on what fetch will actually connect to.
-  const url = validateOriginUrl(originUrl);
+  // The true SSRF gate: re-parse the WHOLE URL — not just `host` — through
+  // the same `isProxyTargetAllowed` decision function.
+  const url = validateProxyUrl(originUrl, policy);
   if (!url) return forbid();
 
   // Forward the client's range verbatim (null → no range). Some proxies need an
@@ -300,10 +302,20 @@ export async function GET(request: NextRequest): Promise<Response> {
       const cacheKey = url.toString();
       let entry = playlistCache.get(cacheKey);
       if (!entry) {
-        const plRes = await fetch(url, {
-          headers: { "User-Agent": PROXY_UA },
-          signal: controller.signal,
-        });
+        const plFetch = await fetchWithValidatedRedirects(
+          url,
+          {
+            headers: { "User-Agent": PROXY_UA },
+            signal: controller.signal,
+          },
+          policy,
+        );
+        if (!plFetch.ok) {
+          clearTimeout(headerTimer);
+          cleanupListeners();
+          return plFetch.response;
+        }
+        const plRes = plFetch.response;
         if (plRes.status === 403 || plRes.status === 410 || plRes.status === 404) {
           clearTimeout(headerTimer);
           cleanupListeners();
@@ -323,9 +335,10 @@ export async function GET(request: NextRequest): Promise<Response> {
         const segments: string[] = [];
         for (const rawLine of text.split(/\r?\n/)) {
           const line = rawLine.trim();
-          if (!line.startsWith("https://")) continue;
-          if (!validateOriginUrl(line)) continue;
-          segments.push(line);
+          if (!line || line.startsWith("#")) continue;
+          const segUrl = validateProxyUrl(line, policy);
+          if (!segUrl) continue;
+          segments.push(segUrl.toString());
         }
         if (segments.length === 0) {
           clearTimeout(headerTimer);
@@ -346,11 +359,26 @@ export async function GET(request: NextRequest): Promise<Response> {
 
       // Fetch the initial segment before dis-arming headerTimer so dead/expired
       // manifests fail fast or evict stale stream cache entries.
-      const firstSegRes = await fetch(entry.segments[0], {
-        headers: { "User-Agent": PROXY_UA },
-        signal: controller.signal,
-      });
+      const firstSegUrl = validateProxyUrl(entry.segments[0], policy);
+      if (!firstSegUrl) {
+        clearTimeout(headerTimer);
+        cleanupListeners();
+        return forbid();
+      }
+      const firstSegFetch = await fetchWithValidatedRedirects(
+        firstSegUrl,
+        {
+          headers: { "User-Agent": PROXY_UA },
+          signal: controller.signal,
+        },
+        policy,
+      );
       clearTimeout(headerTimer);
+      if (!firstSegFetch.ok) {
+        cleanupListeners();
+        return firstSegFetch.response;
+      }
+      const firstSegRes = firstSegFetch.response;
 
       if (firstSegRes.status === 403 || firstSegRes.status === 410 || firstSegRes.status === 404) {
         cleanupListeners();
@@ -382,12 +410,18 @@ export async function GET(request: NextRequest): Promise<Response> {
         let collected = firstChunk.byteLength;
         let segIdx = 1;
         while (collected <= wantEnd && segIdx < entry.segments.length) {
-          const r = await fetch(entry.segments[segIdx++], {
-            headers: { "User-Agent": PROXY_UA },
-            signal: controller.signal,
-          });
-          if (!r.ok) break;
-          const part = stripId3Prefix(new Uint8Array(await r.arrayBuffer()));
+          const nextSegUrl = validateProxyUrl(entry.segments[segIdx++], policy);
+          if (!nextSegUrl) break;
+          const rFetch = await fetchWithValidatedRedirects(
+            nextSegUrl,
+            {
+              headers: { "User-Agent": PROXY_UA },
+              signal: controller.signal,
+            },
+            policy,
+          );
+          if (!rFetch.ok || !rFetch.response.ok) break;
+          const part = stripId3Prefix(new Uint8Array(await rFetch.response.arrayBuffer()));
           chunks.push(part);
           collected += part.byteLength;
         }
@@ -431,14 +465,25 @@ export async function GET(request: NextRequest): Promise<Response> {
               }
             }
             while (nextSeg < segments.length) {
-              const segUrl = segments[nextSeg++];
+              const segUrl = validateProxyUrl(segments[nextSeg++], policy);
+              if (!segUrl) {
+                throw new Error("HLS segment disallowed by proxy policy");
+              }
               const segTimer = setTimeout(() => controller.abort(), headerTimeoutMs);
               let res: Response;
               try {
-                res = await fetch(segUrl, {
-                  headers: { "User-Agent": PROXY_UA },
-                  signal: controller.signal,
-                });
+                const segFetch = await fetchWithValidatedRedirects(
+                  segUrl,
+                  {
+                    headers: { "User-Agent": PROXY_UA },
+                    signal: controller.signal,
+                  },
+                  policy,
+                );
+                if (!segFetch.ok) {
+                  throw new Error("HLS segment redirect blocked");
+                }
+                res = segFetch.response;
               } finally {
                 clearTimeout(segTimer);
               }
@@ -483,18 +528,28 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
     }
 
-    const origin = await fetch(url, {
-      headers: {
-        // Translate open-ended/unbounded googlevideo ranges into bounded slices
-        // so browser <audio> requests (`Range: bytes=0-`) do not trigger 403.
-        ...(firstUpstreamRange ? { Range: firstUpstreamRange } : {}),
-        "User-Agent": PROXY_UA,
+    const originFetch = await fetchWithValidatedRedirects(
+      url,
+      {
+        headers: {
+          // Translate open-ended/unbounded googlevideo ranges into bounded slices
+          // so browser <audio> requests (`Range: bytes=0-`) do not trigger 403.
+          ...(firstUpstreamRange ? { Range: firstUpstreamRange } : {}),
+          "User-Agent": PROXY_UA,
+        },
+        signal: controller.signal,
       },
-      signal: controller.signal,
-    });
+      policy,
+    );
     // Headers arrived — disarm the header timeout so the body can stream for
     // the full duration of the track without being cut at 20s.
     clearTimeout(headerTimer);
+    if (!originFetch.ok) {
+      cleanupListeners();
+      return originFetch.response;
+    }
+    const origin = originFetch.response;
+    const effectiveOriginUrl = originFetch.finalUrl;
 
     // A 204/HEAD-style empty body can't stream audio — treat as failure rather
     // than piping an empty stream to a confused player.
@@ -574,13 +629,21 @@ export async function GET(request: NextRequest): Promise<Response> {
               const chunkTimer = setTimeout(() => controller.abort(), headerTimeoutMs);
               let nextRes: Response;
               try {
-                nextRes = await fetch(url, {
-                  headers: {
-                    Range: `bytes=${nextOffset}-${chunkEnd}`,
-                    "User-Agent": PROXY_UA,
+                const chunkFetch = await fetchWithValidatedRedirects(
+                  effectiveOriginUrl,
+                  {
+                    headers: {
+                      Range: `bytes=${nextOffset}-${chunkEnd}`,
+                      "User-Agent": PROXY_UA,
+                    },
+                    signal: controller.signal,
                   },
-                  signal: controller.signal,
-                });
+                  policy,
+                );
+                if (!chunkFetch.ok) {
+                  throw new Error("Chunk redirect rejected or failed");
+                }
+                nextRes = chunkFetch.response;
               } finally {
                 clearTimeout(chunkTimer);
               }

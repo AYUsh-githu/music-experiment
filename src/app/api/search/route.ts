@@ -8,6 +8,10 @@
  * and swappable.
  */
 import { NextRequest, NextResponse } from "next/server";
+import {
+  clampNumericParam,
+  parseRequiredTextParam,
+} from "@/lib/server/apiGuard";
 import { cachedQuery, writeQueryCache } from "@/lib/server/queryCache";
 import { getSearchEnrichBudgetMs, searchTracks } from "@/lib/server/sources/resolver";
 import type { ApiError, SearchResponse, Track } from "@/lib/types";
@@ -35,18 +39,18 @@ function normalizeSearchKey(raw: string): string {
  * - Any resolver failure → 502 SEARCH_FAILED (typed ApiError envelope).
  */
 export async function GET(request: NextRequest): Promise<NextResponse<SearchResponse>> {
-  const q = request.nextUrl.searchParams.get("q");
-
-  if (!q) {
-    const err: ApiError = {
-      ok: false,
-      code: "BAD_REQUEST",
-      message: "Missing search query",
-    };
-    return NextResponse.json(err, { status: 400 });
+  const qCheck = parseRequiredTextParam(request.nextUrl.searchParams.get("q"), "search query");
+  if (!qCheck.ok) {
+    return NextResponse.json(qCheck.error, { status: 400 });
   }
+  const q = qCheck.value;
 
-  const limit = clampLimit(request.nextUrl.searchParams.get("limit"));
+  const limit = clampNumericParam(
+    request.nextUrl.searchParams.get("limit"),
+    DEFAULT_LIMIT,
+    MIN_LIMIT,
+    MAX_LIMIT,
+  );
   const cacheKey = `${normalizeSearchKey(q)}:${limit}`;
 
   try {
@@ -88,18 +92,4 @@ export async function GET(request: NextRequest): Promise<NextResponse<SearchResp
     };
     return NextResponse.json(apiErr, { status: 502 });
   }
-}
-
-/**
- * Parses and clamps the `limit` query param into the allowed [1,50] window.
- *
- * WHY: a missing/garbage value must not throw — degrade to the default rather
- * than failing the whole search. Floor preserves an integer for downstream
- * array slicing.
- */
-function clampLimit(raw: string | null): number {
-  if (raw === null) return DEFAULT_LIMIT;
-  const parsed = Math.floor(Number(raw));
-  if (!Number.isFinite(parsed)) return DEFAULT_LIMIT;
-  return Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, parsed));
 }

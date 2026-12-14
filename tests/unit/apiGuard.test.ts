@@ -1,0 +1,206 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  classifyApiRateBucket,
+  clampNumericParam,
+  consumeRateLimit,
+  createRateLimiterStore,
+  evaluateApiRequest,
+  loadApiGuardConfig,
+  parseAuthority,
+  parseRequiredTextParam,
+  parseVideoIdParam,
+} from "@/lib/server/apiGuard";
+
+describe("apiGuard Host / Origin / Sec-Fetch-Site validation", () => {
+  it("allows localhost, 127.0.0.1, and [::1] on any port, rejecting missing/evil hosts", () => {
+    const cfg = loadApiGuardConfig({});
+
+    for (const host of [
+      "localhost",
+      "LOCALHOST:3000",
+      "127.0.0.1:3000",
+      "127.0.0.1:8080",
+      "[::1]",
+      "[::1]:3000",
+    ]) {
+      const res = evaluateApiRequest({ path: "/api/health", host }, cfg);
+      assert.equal(res.allow, true, `Expected allowed for Host=${host}`);
+    }
+
+    for (const badHost of [
+      undefined,
+      null,
+      "",
+      "   ",
+      "evil.example",
+      "127.0.0.1.evil.example",
+      "localhost.:3000",
+      "user@localhost:3000",
+      "localhost:99999",
+      "localhost:",
+    ]) {
+      const res = evaluateApiRequest({ path: "/api/health", host: badHost }, cfg);
+      assert.deepEqual(res, { allow: false, status: 403, code: "FORBIDDEN_ORIGIN" });
+    }
+  });
+
+  it("parses SONIC_ALLOWED_HOSTS with optional ports and IPv6 literals", () => {
+    const cfg = loadApiGuardConfig({
+      SONIC_ALLOWED_HOSTS: "192.168.1.42, phone.local:3000, [fe80::1]:3000, *.evil",
+    });
+    // Wildcards must be ignored by parseAuthority.
+    assert.equal(parseAuthority("*.evil"), null);
+
+    assert.equal(
+      evaluateApiRequest({ path: "/api/search", host: "192.168.1.42:3000" }, cfg).allow,
+      true
+    );
+    assert.equal(
+      evaluateApiRequest({ path: "/api/search", host: "192.168.1.42:8080" }, cfg).allow,
+      true
+    );
+    assert.equal(
+      evaluateApiRequest({ path: "/api/search", host: "phone.local:3000" }, cfg).allow,
+      true
+    );
+    assert.equal(
+      evaluateApiRequest({ path: "/api/search", host: "phone.local:4000" }, cfg).allow,
+      false
+    );
+    assert.equal(
+      evaluateApiRequest({ path: "/api/search", host: "[FE80::1]:3000" }, cfg).allow,
+      true
+    );
+  });
+
+  it("checks Origin and Sec-Fetch-Site headers strictly when present", () => {
+    const cfg = loadApiGuardConfig({});
+
+    assert.equal(
+      evaluateApiRequest(
+        {
+          path: "/api/stream",
+          host: "127.0.0.1:3000",
+          origin: "http://localhost:3000",
+          secFetchSite: "same-origin",
+        },
+        cfg
+      ).allow,
+      true
+    );
+    assert.equal(
+      evaluateApiRequest(
+        {
+          path: "/api/stream",
+          host: "localhost:3000",
+          secFetchSite: "none",
+        },
+        cfg
+      ).allow,
+      true
+    );
+
+    for (const badOrigin of [
+      "null",
+      "",
+      "https://evil.example",
+      "http://127.0.0.1.evil.example",
+      "http://user@localhost:3000",
+      "ftp://localhost:3000",
+      "http://localhost:3000/path",
+    ]) {
+      const r = evaluateApiRequest(
+        { path: "/api/stream", host: "localhost:3000", origin: badOrigin },
+        cfg
+      );
+      assert.equal(r.allow, false, `Expected rejected Origin=${badOrigin}`);
+    }
+
+    for (const badSite of ["cross-site", "same-site", "bogus"]) {
+      const r = evaluateApiRequest(
+        { path: "/api/stream", host: "localhost:3000", secFetchSite: badSite },
+        cfg
+      );
+      assert.equal(r.allow, false, `Expected rejected Sec-Fetch-Site=${badSite}`);
+    }
+  });
+});
+
+describe("apiGuard token-bucket rate limiter & R3 input validators", () => {
+  it("classifies routes cleanly and exempts /api/proxy and shallow /api/health", () => {
+    assert.equal(classifyApiRateBucket("/api/proxy", ""), null);
+    assert.equal(classifyApiRateBucket("/api/health", ""), null);
+    assert.equal(classifyApiRateBucket("/api/health", "deep=0"), null);
+    assert.equal(classifyApiRateBucket("/api/health", "deep=1"), "healthDeep");
+    assert.equal(classifyApiRateBucket("/api/stream"), "stream");
+    assert.equal(classifyApiRateBucket("/api/search"), "browse");
+    assert.equal(classifyApiRateBucket("/api/related"), "browse");
+    assert.equal(classifyApiRateBucket("/api/lyrics"), "browse");
+    assert.equal(classifyApiRateBucket("/api/trending"), "browse");
+  });
+
+  it("enforces token capacity, Retry-After, and refill using injected clock", () => {
+    const store = createRateLimiterStore();
+    let clock = 1_000_000;
+
+    // /api/stream: capacity 20, refill 1/s.
+    for (let i = 0; i < 20; i += 1) {
+      const d = consumeRateLimit("stream", { store, now: clock });
+      assert.equal(d.limited, false);
+    }
+    const denied = consumeRateLimit("stream", { store, now: clock });
+    assert.deepEqual(denied, {
+      limited: true,
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfterSec: 1,
+    });
+
+    // Advance 999 ms -> still short of 1 full token.
+    clock += 999;
+    assert.equal(consumeRateLimit("stream", { store, now: clock }).limited, true);
+
+    // Advance 2 ms (total +1001ms) -> 1 token refilled cleanly.
+    clock += 2;
+    assert.equal(consumeRateLimit("stream", { store, now: clock }).limited, false);
+
+    // Exempt paths stay unlimited regardless of store state.
+    for (let i = 0; i < 100; i += 1) {
+      assert.equal(consumeRateLimit(null, { store, now: clock }).limited, false);
+    }
+
+    // /api/health?deep=1: capacity 3, refill 1 per 20s.
+    assert.equal(consumeRateLimit("healthDeep", { store, now: clock }).limited, false);
+    assert.equal(consumeRateLimit("healthDeep", { store, now: clock }).limited, false);
+    assert.equal(consumeRateLimit("healthDeep", { store, now: clock }).limited, false);
+    const deepDenied = consumeRateLimit("healthDeep", { store, now: clock });
+    assert.equal(deepDenied.limited, true);
+    if (deepDenied.limited) {
+      assert.equal(deepDenied.retryAfterSec, 20);
+    }
+    clock += 20_000;
+    assert.equal(consumeRateLimit("healthDeep", { store, now: clock }).limited, false);
+  });
+
+  it("enforces R3 query limits on text params, videoId, and numeric bounds", () => {
+    assert.equal(parseRequiredTextParam("   ", "search query").ok, false);
+    assert.equal(parseRequiredTextParam("a".repeat(201), "search query").ok, false);
+    assert.deepEqual(parseRequiredTextParam(`  ${"a".repeat(200)}  `, "search query"), {
+      ok: true,
+      value: "a".repeat(200),
+    });
+
+    assert.equal(parseVideoIdParam("jNQXAC9IVRw", { required: true }).ok, true);
+    assert.equal(parseVideoIdParam("saavn_track-01", { required: true }).ok, true);
+    assert.equal(parseVideoIdParam("../etc/passwd", { required: false }).ok, false);
+    assert.equal(parseVideoIdParam("bad id spaces", { required: false }).ok, false);
+    assert.equal(parseVideoIdParam("a".repeat(65), { required: false }).ok, false);
+    assert.equal(parseVideoIdParam("", { required: true }).ok, false);
+    assert.equal(parseVideoIdParam("", { required: false }).ok, true);
+
+    assert.equal(clampNumericParam("999", 12, 1, 50), 50);
+    assert.equal(clampNumericParam("-5", 12, 1, 50), 1);
+    assert.equal(clampNumericParam("abc", 12, 1, 50), 12);
+  });
+});

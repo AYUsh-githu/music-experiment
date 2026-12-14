@@ -11,6 +11,11 @@
  * cheap autoplay, so we skip the fan-out that search pays for.
  */
 import { NextRequest, NextResponse } from "next/server";
+import {
+  clampNumericParam,
+  parseOptionalTextParam,
+  parseVideoIdParam,
+} from "@/lib/server/apiGuard";
 import { getRelatedTracks } from "@/lib/server/sources/resolver";
 import type { ApiError, Track } from "@/lib/types";
 
@@ -33,20 +38,23 @@ const MAX_LIMIT = 40;
  */
 export async function GET(request: NextRequest): Promise<NextResponse<RelatedResponse>> {
   const sp = request.nextUrl.searchParams;
-  const videoId = sp.get("videoId") ?? "";
-  const title = sp.get("title") ?? "";
-  const artist = sp.get("artist") ?? "";
-
-  if (!videoId) {
-    const err: ApiError = {
-      ok: false,
-      code: "BAD_REQUEST",
-      message: "Missing videoId",
-    };
-    return NextResponse.json(err, { status: 400 });
+  const vidCheck = parseVideoIdParam(sp.get("videoId"), { required: true });
+  if (!vidCheck.ok) {
+    return NextResponse.json(vidCheck.error, { status: 400 });
+  }
+  const titleCheck = parseOptionalTextParam(sp.get("title"), "title");
+  if (!titleCheck.ok) {
+    return NextResponse.json(titleCheck.error, { status: 400 });
+  }
+  const artistCheck = parseOptionalTextParam(sp.get("artist"), "artist");
+  if (!artistCheck.ok) {
+    return NextResponse.json(artistCheck.error, { status: 400 });
   }
 
-  const limit = clampLimit(sp.get("limit"));
+  const videoId = vidCheck.value;
+  const title = titleCheck.value;
+  const artist = artistCheck.value;
+  const limit = clampNumericParam(sp.get("limit"), DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT);
 
   try {
     const results = await getRelatedTracks(videoId, title, artist, limit);
@@ -62,18 +70,4 @@ export async function GET(request: NextRequest): Promise<NextResponse<RelatedRes
     };
     return NextResponse.json(apiErr, { status: 502 });
   }
-}
-
-/**
- * Parses and clamps the `limit` query param into the allowed [1,40] window.
- *
- * WHY: a missing/garbage value must not throw — degrade to the default rather
- * than failing the whole request. Floor preserves an integer for downstream
- * array slicing.
- */
-function clampLimit(raw: string | null): number {
-  if (raw === null) return DEFAULT_LIMIT;
-  const parsed = Math.floor(Number(raw));
-  if (!Number.isFinite(parsed)) return DEFAULT_LIMIT;
-  return Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, parsed));
 }

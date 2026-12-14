@@ -95,9 +95,10 @@ async function main() {
   if (live) {
     const liveCandidates = [
       "scripts/qa-proxy.mjs",
-      "scripts/qa-security.mjs",
       "scripts/qa-quality.mjs",
       "scripts/qa-manifest.mjs",
+      // Security burst test runs last because it deliberately drains the /api/stream token bucket.
+      "scripts/qa-security.mjs",
     ];
     for (const script of liveCandidates) {
       if (!fs.existsSync(path.join(ROOT, script))) continue;

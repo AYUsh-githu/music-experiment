@@ -16,6 +16,11 @@
  * Its `source` stays 'youtube' (the search origin) — only `streamUrl` is added.
  */
 import { NextRequest, NextResponse } from "next/server";
+import {
+  clampNumericParam,
+  parseOptionalTextParam,
+  parseVideoIdParam,
+} from "@/lib/server/apiGuard";
 import { resolveStream, sources } from "@/lib/server/sources/resolver";
 import { cleanArtist, cleanTitle } from "@/lib/server/text";
 import type { ServiceError } from "@/lib/server/sources/types";
@@ -34,20 +39,33 @@ import type { ApiError, SourceId, StreamResponse, Track, TrackId } from "@/lib/t
  */
 const MAX_DURATION_SEC = 21_600;
 
-/** Parses an optional duration query param as a clamped whole-second integer [0, 21600]. */
-function parseDurationParam(raw: string | null): number {
-  if (!raw) return 0;
-  const n = Number(raw.trim());
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.min(MAX_DURATION_SEC, Math.round(n));
-}
-
 export async function GET(request: NextRequest): Promise<NextResponse<StreamResponse>> {
   const sp = request.nextUrl.searchParams;
-  const videoId = sp.get("videoId") ?? "";
-  let title = sp.get("title") ?? "";
-  let artist = sp.get("artist") ?? "";
-  let duration = parseDurationParam(sp.get("duration"));
+  const vidCheck = parseVideoIdParam(sp.get("videoId"), { required: false });
+  if (!vidCheck.ok) {
+    return NextResponse.json(vidCheck.error, { status: 400 });
+  }
+  const titleCheck = parseOptionalTextParam(sp.get("title"), "title");
+  if (!titleCheck.ok) {
+    return NextResponse.json(titleCheck.error, { status: 400 });
+  }
+  const artistCheck = parseOptionalTextParam(sp.get("artist"), "artist");
+  if (!artistCheck.ok) {
+    return NextResponse.json(artistCheck.error, { status: 400 });
+  }
+
+  const videoId = vidCheck.value;
+  let title = titleCheck.value;
+  let artist = artistCheck.value;
+  if (!videoId && !title) {
+    const err: ApiError = {
+      ok: false,
+      code: "BAD_REQUEST",
+      message: "Missing videoId or title",
+    };
+    return NextResponse.json(err, { status: 400 });
+  }
+  let duration = clampNumericParam(sp.get("duration"), 0, 0, MAX_DURATION_SEC);
   // Coerce an invalid/garbage value back to "best" rather than fail the request.
   const q = sp.get("quality");
   const quality: "best" | "low" = q === "low" ? "low" : "best";

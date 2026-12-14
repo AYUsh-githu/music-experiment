@@ -1,7 +1,11 @@
 import type { NextConfig } from "next";
+import { extractAllowedDevOriginHosts } from "./src/lib/server/apiGuard";
+
+const allowedDevOrigins = extractAllowedDevOriginHosts();
 
 const nextConfig: NextConfig = {
   /* config options here */
+  ...(allowedDevOrigins.length > 0 ? { allowedDevOrigins } : {}),
   cacheComponents: true,
   partialPrefetching: true,
   experimental: {

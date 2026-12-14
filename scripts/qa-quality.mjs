@@ -6,7 +6,10 @@
  */
 import assert from "node:assert/strict";
 
-const BASE = (process.argv[2] ?? "http://localhost:3000").replace(/\/+$/, "");
+const args = process.argv.slice(2);
+const requireYtdlp = args.includes("--ytdlp");
+const baseArg = args.find((a) => !a.startsWith("-"));
+const BASE = (baseArg ?? "http://127.0.0.1:3000").replace(/\/+$/, "");
 
 function parseTotalSize(res) {
   const cr = res.headers.get("content-range") ?? "";
@@ -108,9 +111,13 @@ async function main() {
       smaller,
     });
 
-    if (!bothYtdlp) failures.push(`${t.videoId}: servedBy=${best.servedBy}/${low.servedBy} (expected ytdlp)`);
-    else if (!bothOk) failures.push(`${t.videoId}: best(${best.error ?? "ok"}) low(${low.error ?? "ok"})`);
-    else if (!urlsDiffer) failures.push(`${t.videoId}: streamUrls did not differ`);
+    if (requireYtdlp && !bothYtdlp) {
+      failures.push(`${t.videoId}: servedBy=${best.servedBy}/${low.servedBy} (expected ytdlp)`);
+    } else if (!bothOk) {
+      failures.push(`${t.videoId}: best(${best.error ?? "ok"}) low(${low.error ?? "ok"})`);
+    } else if (!urlsDiffer) {
+      failures.push(`${t.videoId}: streamUrls did not differ`);
+    }
   }
 
   console.table(rows);
@@ -137,7 +144,13 @@ async function main() {
 
   assert.equal(failures.length, 0, `Track failures:\n  - ${failures.join("\n  - ")}`);
   assert.ok(smallerCount >= 5, `expected low < best for >= 5/6 tracks, got ${smallerCount}/6`);
-  assert.equal(spawnDelta, 2, `expected 2 yt-dlp spawns on concurrent best+low, got ${spawnDelta}`);
+  if (requireYtdlp || (resBest.servedBy === "ytdlp" && resLow.servedBy === "ytdlp")) {
+    assert.equal(spawnDelta, 2, `expected 2 yt-dlp spawns on concurrent best+low, got ${spawnDelta}`);
+  } else {
+    console.log(
+      `Note: server resolved concurrent pair via ${resBest.servedBy}/${resLow.servedBy} (ytdlpSpawns delta=${spawnDelta}; pass --ytdlp with STREAM_STRATEGY=ytdlp-first to assert yt-dlp spawns).`
+    );
+  }
   assert.notEqual(resBest.streamUrl, resLow.streamUrl, "concurrent best+low must return distinct streamUrls");
 
   console.log("\nAll quality checks passed.");
