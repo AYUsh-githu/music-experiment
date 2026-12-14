@@ -76,7 +76,8 @@ export function createFavoritesStore(deps: FavoritesStoreDeps): FavoritesStore {
   };
 
   const applyDetail = (detail: FavoritesUpdatedDetail | undefined) => {
-    if (!detail) {
+    if (!detail || ("reloaded" in detail && detail.reloaded)) {
+      if (inFlightLoad) pendingPatches.push(undefined);
       void refresh();
       return;
     }

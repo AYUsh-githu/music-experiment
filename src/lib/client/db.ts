@@ -17,6 +17,11 @@
 
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import type { Track } from "../types";
+import type {
+  FavoriteTrackRecord,
+  ImportPlan,
+  LibrarySnapshot,
+} from "./libraryBackup";
 
 /* -------------------------------------------------------------------------- */
 /* Schema                                                                      */
@@ -43,6 +48,9 @@ interface HistoryRow {
 /** The subset of Track that is safe to persist (no ephemeral streamUrl). */
 type PersistedTrack = Omit<Track, "streamUrl">;
 
+/** Stored favorite row (optional timestamp added without changing DB_VERSION). */
+type PersistedFavoriteTrack = PersistedTrack & { favoritedAt?: number };
+
 /**
  * Canonical schema for the single 'sonic-library' database.
  *
@@ -52,7 +60,7 @@ type PersistedTrack = Omit<Track, "streamUrl">;
 interface SonicDBSchema extends DBSchema {
   favorites: {
     key: string; // track.id -> TrackId but stored as string for simplicity
-    value: PersistedTrack;
+    value: PersistedFavoriteTrack;
   };
   history: {
     key: string; // track.id
@@ -86,6 +94,11 @@ const HISTORY_CAP = 100;
  * and `getDb()` short-circuits to `null` in non-browser environments.
  */
 let dbPromise: Promise<IDBPDatabase<SonicDBSchema>> | null = null;
+
+/** True when running in a browser environment that exposes IndexedDB. */
+export function isIndexedDbAvailable(): boolean {
+  return typeof indexedDB !== "undefined";
+}
 
 /** Lazily open (once) and return the database, or null when unavailable (SSR / non-browser). */
 function getDb(): Promise<IDBPDatabase<SonicDBSchema>> | null {
@@ -170,9 +183,61 @@ export const FAVORITES_UPDATED_EVENT = "sonic:favorites-updated";
 
 export type FavoritesUpdatedDetail =
   | { trackId: string; favorited: boolean }
-  | { cleared: true };
+  | { cleared: true }
+  | { reloaded: true };
 
 const FAVORITES_CHANNEL_NAME = "sonic:favorites";
+const LIBRARY_EVENT_NAME = "sonic:library-updated";
+
+function announceLibraryUpdated(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new Event(LIBRARY_EVENT_NAME));
+  } catch {
+    // Ignore environments lacking Event dispatch.
+  }
+}
+
+function stripTransientFlags(track: PersistedFavoriteTrack): FavoriteTrackRecord {
+  const {
+    id,
+    source,
+    videoId,
+    title,
+    artist,
+    album,
+    duration,
+    artwork,
+    favoritedAt,
+  } = track;
+  return {
+    id,
+    source,
+    videoId,
+    title,
+    artist,
+    ...(album !== undefined ? { album } : {}),
+    duration,
+    artwork,
+    ...(typeof favoritedAt === "number" && Number.isFinite(favoritedAt) ? { favoritedAt } : {}),
+  };
+}
+
+function sortFavoritesList<T extends { id: string; favoritedAt?: number }>(rows: readonly T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const aHas = typeof a.favoritedAt === "number" && Number.isFinite(a.favoritedAt);
+    const bHas = typeof b.favoritedAt === "number" && Number.isFinite(b.favoritedAt);
+    if (aHas && bHas) {
+      const diff = (b.favoritedAt as number) - (a.favoritedAt as number);
+      if (diff !== 0) return diff;
+    } else if (aHas) {
+      return -1;
+    } else if (bHas) {
+      return 1;
+    }
+    return b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
+  });
+}
 
 function announceFavoritesUpdated(detail: FavoritesUpdatedDetail): void {
   if (typeof window === "undefined") return;
@@ -215,18 +280,18 @@ export async function toggleFavorite(track: Track): Promise<boolean> {
       announceFavoritesUpdated({ trackId: track.id, favorited: false });
       return false;
     }
-    await store.put(toPersisted(track));
+    await store.put({ ...toPersisted(track), favoritedAt: Date.now() });
     await tx.done;
     announceFavoritesUpdated({ trackId: track.id, favorited: true });
     return true;
   });
 }
 
-/** All favorited tracks, newest-first (reverse insertion — favorites are most recently added on top). */
+/** All favorited tracks, newest-first by `favoritedAt` (legacy rows follow in id-descending order). */
 export async function getFavorites(): Promise<Track[]> {
   return run([], async (db) => {
     const all = await db.getAll("favorites");
-    return all.reverse();
+    return sortFavoritesList(all);
   });
 }
 
@@ -403,6 +468,7 @@ export async function clearFavorites(): Promise<void> {
   await run(undefined as unknown as void, async (db) => {
     await db.clear("favorites");
     announceFavoritesUpdated({ cleared: true });
+    announceLibraryUpdated();
   });
 }
 
@@ -410,6 +476,7 @@ export async function clearFavorites(): Promise<void> {
 export async function clearHistory(): Promise<void> {
   await run(undefined as unknown as void, async (db) => {
     await db.clear("history");
+    announceLibraryUpdated();
   });
 }
 
@@ -417,6 +484,7 @@ export async function clearHistory(): Promise<void> {
 export async function clearPlaylists(): Promise<void> {
   await run(undefined as unknown as void, async (db) => {
     await db.clear("playlists");
+    announceLibraryUpdated();
   });
 }
 
@@ -433,5 +501,99 @@ export async function clearLibrary(): Promise<void> {
     await Promise.all([tx.objectStore("favorites").clear(), tx.objectStore("history").clear(), tx.objectStore("playlists").clear()]);
     await tx.done;
     announceFavoritesUpdated({ cleared: true });
+    announceLibraryUpdated();
   });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Backup snapshot + atomic import                                            */
+/* -------------------------------------------------------------------------- */
+
+/** Reads favorites, history, and playlists in ONE readonly IndexedDB transaction. */
+export async function readLibrarySnapshot(): Promise<LibrarySnapshot> {
+  const empty: LibrarySnapshot = { favorites: [], history: [], playlists: [] };
+  return run(empty, async (db) => {
+    const tx = db.transaction(["favorites", "history", "playlists"], "readonly");
+    const [rawFavorites, rawHistory, rawPlaylists] = await Promise.all([
+      tx.objectStore("favorites").getAll(),
+      tx.objectStore("history").index("by-at").getAll(),
+      tx.objectStore("playlists").getAll(),
+    ]);
+    await tx.done;
+
+    const favorites = sortFavoritesList(rawFavorites).map((f) => stripTransientFlags(f));
+    const history = rawHistory
+      .reverse()
+      .slice(0, HISTORY_CAP)
+      .map((row) => ({
+        at: row.at,
+        track: stripTransientFlags(row.track),
+      }));
+    const playlists = rawPlaylists.map((pl) => ({
+      id: pl.id,
+      name: pl.name,
+      createdAt: pl.createdAt,
+      tracks: pl.tracks.map((t) => stripTransientFlags(t)),
+    }));
+
+    return { favorites, history, playlists };
+  });
+}
+
+/**
+ * Applies a pre-planned import snapshot inside ONE atomic readwrite transaction
+ * over all three object stores, then broadcasts reload events so open views
+ * (Favorites hearts, Library tabs, Home shelves) refresh immediately.
+ */
+export async function applyLibraryImport(
+  plan: ImportPlan,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const dbPromise = getDb();
+  if (!dbPromise) {
+    return { ok: false, error: "IndexedDB is unavailable in this browser context." };
+  }
+  try {
+    const db = await dbPromise;
+    const tx = db.transaction(["favorites", "history", "playlists"], "readwrite");
+    const favStore = tx.objectStore("favorites");
+    const histStore = tx.objectStore("history");
+    const plStore = tx.objectStore("playlists");
+
+    await Promise.all([favStore.clear(), histStore.clear(), plStore.clear()]);
+
+    const writes: Promise<unknown>[] = [];
+    for (const fav of plan.nextSnapshot.favorites) {
+      writes.push(favStore.put(stripTransientFlags(fav)));
+    }
+    for (const row of plan.nextSnapshot.history.slice(0, HISTORY_CAP)) {
+      const cleanTrack = stripTransientFlags(row.track);
+      writes.push(
+        histStore.put({
+          id: cleanTrack.id,
+          at: row.at,
+          track: cleanTrack,
+        }),
+      );
+    }
+    for (const pl of plan.nextSnapshot.playlists) {
+      writes.push(
+        plStore.put({
+          id: pl.id,
+          name: pl.name,
+          createdAt: pl.createdAt,
+          tracks: pl.tracks.map((t) => stripTransientFlags(t)),
+        }),
+      );
+    }
+
+    await Promise.all(writes);
+    await tx.done;
+
+    announceFavoritesUpdated({ reloaded: true });
+    announceLibraryUpdated();
+    return { ok: true };
+  } catch (err) {
+    console.warn("[db] atomic import failed:", err);
+    return { ok: false, error: "Could not write imported library to browser storage." };
+  }
 }

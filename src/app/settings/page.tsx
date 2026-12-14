@@ -59,6 +59,7 @@ import { APP_NAME, APP_VERSION } from "@/lib/appMeta";
 import Chip, { ChipRow } from "@/components/ui/Chip";
 import SettingsPreview from "@/components/settings/SettingsPreview";
 import SourceStatusPanel from "@/components/settings/SourceStatusPanel";
+import LibraryBackupPanel from "@/components/settings/LibraryBackupPanel";
 import {
   BooleanToggle,
   OptionCard,
@@ -100,6 +101,7 @@ const SECTIONS: readonly { id: string; label: string; icon: IconComponent }[] =
     { id: "quality", label: "Music Quality", icon: Waveform },
     { id: "autoplay", label: "Autoplay", icon: Queue },
     { id: "sources", label: "Source status", icon: TrendingUp },
+    { id: "data", label: "Backup", icon: Library },
     { id: "library", label: "Library", icon: Library },
     { id: "about", label: "About", icon: Settings },
   ];
@@ -505,6 +507,9 @@ export default function SettingsPage() {
 
       {/* =========================== Source status ========================== */}
       <SourceStatusPanel />
+
+      {/* ============================== Backup ============================= */}
+      <LibraryBackupPanel dialog={dialog} />
 
       {/* ============================ Library ============================ */}
       <SettingsSection
