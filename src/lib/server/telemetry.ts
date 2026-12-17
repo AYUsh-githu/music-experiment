@@ -65,6 +65,8 @@ function emptyCounters(): PerfCounters {
     hedgeWon: 0,
     lyricsCacheHit: 0,
     lyricsCacheMiss: 0,
+    lyricsSkippedLong: 0,
+    lyricsMiss4xx: 0,
   };
 }
 

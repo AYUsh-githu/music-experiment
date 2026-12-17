@@ -122,6 +122,8 @@ export interface PerfCounters {
   hedgeWon: number;
   lyricsCacheHit?: number;
   lyricsCacheMiss?: number;
+  lyricsSkippedLong?: number;
+  lyricsMiss4xx?: number;
 }
 
 /** GET /api/health response contract. */
