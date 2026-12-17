@@ -21,6 +21,7 @@ import {
   parseBoundedOptionalText,
   parseRequiredTextParam,
 } from "@/lib/server/apiGuard";
+import { normalizeLrclibBase } from "@/lib/server/lrclibConfig";
 import { TTLCache } from "@/lib/server/cache";
 import { cachedQuery } from "@/lib/server/queryCache";
 import { bumpCounter } from "@/lib/server/telemetry";
@@ -59,8 +60,7 @@ type LyricsOutcome =
   | { kind: "error" };
 
 function getLrcLibBase(): string {
-  const custom = process.env.LRCLIB_API_BASE?.trim();
-  return custom ? custom.replace(/\/+$/, "") : "https://lrclib.net/api";
+  return normalizeLrclibBase(process.env.LRCLIB_API_BASE);
 }
 
 function getMissCache(): TTLCache<true> {
