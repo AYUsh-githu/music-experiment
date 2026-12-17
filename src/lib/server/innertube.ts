@@ -19,8 +19,49 @@
  *
  * SERVER-ONLY — never import this module from a client component.
  */
-import { Innertube, ClientType } from "youtubei.js";
+import { Innertube, ClientType, Log } from "youtubei.js";
 import type { Innertube as InnertubeType } from "youtubei.js";
+
+export type YtJsLogLevelName = "none" | "error" | "warning" | "info" | "debug";
+
+export const DEFAULT_YTJS_LOG_LEVEL: YtJsLogLevelName = "error";
+
+const LOG_LEVEL_MAP: Record<YtJsLogLevelName, number> = {
+  none: Log.Level.NONE,
+  error: Log.Level.ERROR,
+  warning: Log.Level.WARNING,
+  info: Log.Level.INFO,
+  debug: Log.Level.DEBUG,
+};
+
+/** Maps `YTJS_LOG_LEVEL` (case-insensitive) to youtubei.js `Log.Level` value. */
+export function resolveYoutubeLogLevel(raw?: string | null): {
+  name: YtJsLogLevelName;
+  level: number;
+} {
+  const clean = (raw ?? "").trim().toLowerCase();
+  if (
+    clean === "none" ||
+    clean === "error" ||
+    clean === "warning" ||
+    clean === "info" ||
+    clean === "debug"
+  ) {
+    return { name: clean, level: LOG_LEVEL_MAP[clean] };
+  }
+  return { name: DEFAULT_YTJS_LOG_LEVEL, level: LOG_LEVEL_MAP[DEFAULT_YTJS_LOG_LEVEL] };
+}
+
+/** Sets youtubei.js library verbosity once per route bundle load / session init. */
+export function configureYoutubeLogLevel(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): YtJsLogLevelName {
+  const resolved = resolveYoutubeLogLevel(env.YTJS_LOG_LEVEL);
+  Log.setLevel(resolved.level);
+  return resolved.name;
+}
+
+configureYoutubeLogLevel();
 
 /**
  * InnerTube client used for the session-wide WEB browsing (search, related,
@@ -84,6 +125,7 @@ let cached: Promise<InnertubeType> | null = null;
  * process forever — the next call retries creation fresh.
  */
 export function getInnertube(): Promise<InnertubeType> {
+  configureYoutubeLogLevel();
   if (!cached) {
     cached = Innertube.create({
       // Keep the session on WEB so search/related/health parse correctly.
