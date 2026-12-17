@@ -32,3 +32,9 @@ Concise development log built from repository history. Older 2026-10 notes live 
   - Added validated JSON library export and atomic merge/replace import (`libraryBackup.ts`, Settings Backup panel) plus `favoritedAt` ordering.
   - Added `/manifest.webmanifest`, deterministic PNG icons (`192`, `512`, maskable `512`, Apple `180`), and `qa-manifest.mjs`.
   - Untracked `bin/yt-dlp.exe`, added `.env.example`, archived legacy root docs, removed unused scaffold files, and documented project conventions.
+- **2026-12-15 – 2026-12-17 — Hydration Fix & Phase 5: Search Quality, Lyrics & Logs (`495ddac` .. `08d4c44`)**
+  - Replaced inline `--i` style mutation in `template.tsx` with Web Animations API to eliminate `/search` SSR hydration mismatches.
+  - Added `scripts/probe-lrclib.mjs`, normalized `LRCLIB_API_BASE` with automatic `/api` suffixing (`lrclibConfig.ts`), and fixed the `.env.example` sample.
+  - Classified LRCLIB `400`/`404`/`410`/`422` as misses while keeping `401`/`403`/`5xx` visible as 502s, added throttled step logging, and added a 25-minute duration guard (`lyricsUpstream.ts`).
+  - Configured `youtubei.js` default log level to `error` via `YTJS_LOG_LEVEL` (`innertube.ts`), eliminating `[YOUTUBEJS]` parser noise dumps.
+  - Added duration/compilation filtering, non-song demotion, safety backfill, continuation fetch, and channel-artist normalization (`searchFilter.ts`, `qa-search-quality.mjs`).

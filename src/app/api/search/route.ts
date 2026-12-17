@@ -35,7 +35,7 @@ function normalizeSearchKey(raw: string): string {
  *
  * - `q` is required; missing → 400 BAD_REQUEST.
  * - `limit` optional; clamped into [1,50], default 12.
- * - Cached under `search:<normalized>:<limit>` (10 min fresh, 20 min stale).
+ * - Cached under `search:v<filterVersion>:<normalized>:<limit>` (10 min fresh, 20 min stale).
  * - Time-boxes iTunes artwork enrichment on misses; stragglers upgrade cache.
  * - Any resolver failure → 502 SEARCH_FAILED (typed ApiError envelope).
  */
