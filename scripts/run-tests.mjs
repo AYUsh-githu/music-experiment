@@ -97,6 +97,7 @@ async function main() {
       "scripts/qa-proxy.mjs",
       "scripts/qa-quality.mjs",
       "scripts/qa-manifest.mjs",
+      "scripts/qa-search-quality.mjs",
       // Security burst test runs last because it deliberately drains the /api/stream token bucket.
       "scripts/qa-security.mjs",
     ];

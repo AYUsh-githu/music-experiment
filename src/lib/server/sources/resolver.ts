@@ -19,6 +19,7 @@ import { YtDlpSource } from "@/lib/server/sources/YtDlpSource";
 import { streamCache } from "@/lib/server/cache";
 import { shareInflight } from "@/lib/server/inflight";
 import { sanitizeLogText } from "@/lib/server/spawn";
+import { filterSongCandidates, loadSearchFilterConfig } from "@/lib/server/searchFilter";
 import { bumpCounter, recordResolution } from "@/lib/server/telemetry";
 import type { StreamAttempt, StreamSourceId, Track } from "@/lib/types";
 import type { ServiceError } from "@/lib/server/sources/types";
@@ -666,7 +667,8 @@ export async function getRelatedTracks(
   if (query) {
     try {
       const results = await sources.youtube.search(query, { limit: cap });
-      const others = results.filter((t) => t.videoId !== videoId);
+      const strictFiltered = filterSongCandidates(results, "", loadSearchFilterConfig()).kept;
+      const others = strictFiltered.filter((t) => t.videoId !== videoId);
       if (others.length >= 1) return others.slice(0, cap);
     } catch {
       // Search failed too — fall through to the empty result.

@@ -124,6 +124,12 @@ export interface PerfCounters {
   lyricsCacheMiss?: number;
   lyricsSkippedLong?: number;
   lyricsMiss4xx?: number;
+  searchDroppedLong?: number;
+  searchDroppedShort?: number;
+  searchDroppedLive?: number;
+  searchDemoted?: number;
+  searchBackfilled?: number;
+  searchContinuationFetched?: number;
 }
 
 /** GET /api/health response contract. */

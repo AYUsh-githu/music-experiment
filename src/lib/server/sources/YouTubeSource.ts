@@ -18,11 +18,37 @@ import {
 } from "@/lib/server/innertube";
 import { healthCache } from "@/lib/server/cache";
 import { buildProxyUrl, mimeOf } from "@/lib/server/http";
+import {
+  filterSongCandidates,
+  loadSearchFilterConfig,
+  normalizeChannelArtist,
+  type SearchFilterResult,
+} from "@/lib/server/searchFilter";
+import { bumpCounter } from "@/lib/server/telemetry";
 import type { Track, SearchOpts, StreamResult } from "@/lib/types";
 import type { MusicSource, ServiceError } from "@/lib/server/sources/types";
 
 /** Max related/radio videos we normalize per request (route clamps on top). */
 const RELATED_LIMIT = 40;
+/** Extra raw candidates pulled per search before duration/compilation filtering. */
+const SEARCH_OVERFETCH_BUFFER = 20;
+const CONTINUATION_TIMEOUT_MS = 4_000;
+
+function recordSearchFilterTelemetry(filtered: SearchFilterResult): void {
+  let droppedLong = 0;
+  let droppedShort = 0;
+  let droppedLive = 0;
+  for (const d of filtered.dropped) {
+    if (d.reason === "live") droppedLive += 1;
+    else if (d.reason === "short") droppedShort += 1;
+    else droppedLong += 1; // covers "long" and "compilation"
+  }
+  if (droppedLong > 0) bumpCounter("searchDroppedLong", droppedLong);
+  if (droppedShort > 0) bumpCounter("searchDroppedShort", droppedShort);
+  if (droppedLive > 0) bumpCounter("searchDroppedLive", droppedLive);
+  if (filtered.demotedCount > 0) bumpCounter("searchDemoted", filtered.demotedCount);
+  if (filtered.backfilled) bumpCounter("searchBackfilled", 1);
+}
 
 /** Type guard / narrow helper for the youtubei.js video search results. */
 interface YtVideo {
@@ -74,7 +100,7 @@ function toTracks(videos: unknown[], limit: number): Track[] {
       source: "youtube",
       videoId: id,
       title,
-      artist: v.author?.name ?? "Unknown",
+      artist: normalizeChannelArtist(v.author?.name ?? "Unknown") || "Unknown",
       duration: v.duration?.seconds ?? 0,
       artwork,
       matched: false,
@@ -104,10 +130,43 @@ export class YouTubeSource implements MusicSource {
   async search(q: string, opts?: SearchOpts): Promise<Track[]> {
     const yt = await withTimeout(getInnertube(), 10_000, "YouTube init timed out");
     const limit = opts?.limit ?? 20;
+    const rawCap = limit + SEARCH_OVERFETCH_BUFFER;
 
     const search = await withTimeout(yt.search(q), 10_000, "YouTube search timed out");
-    const videos = (search.videos ?? []) as unknown[];
-    return toTracks(videos, limit);
+    const firstVideos = (search.videos ?? []) as unknown[];
+    const firstTracks = toTracks(firstVideos, rawCap);
+
+    const cfg = loadSearchFilterConfig();
+    let finalFiltered = filterSongCandidates(firstTracks, q, cfg);
+
+    // If strict filtering left too few songs and a second page exists, pull ONE
+    // time-boxed continuation page before hitting safety backfill.
+    const minDesired = Math.min(limit, 8);
+    if (finalFiltered.kept.length < minDesired && search.has_continuation) {
+      try {
+        bumpCounter("searchContinuationFetched", 1);
+        const nextPage = await withTimeout(
+          search.getContinuation(),
+          CONTINUATION_TIMEOUT_MS,
+          "YouTube search continuation timed out",
+        );
+        const nextVideos = (nextPage?.videos ?? []) as unknown[];
+        const nextTracks = toTracks(nextVideos, rawCap);
+        const seenIds = new Set(firstTracks.map((t) => t.id));
+        const merged = [...firstTracks];
+        for (const t of nextTracks) {
+          if (seenIds.has(t.id)) continue;
+          seenIds.add(t.id);
+          merged.push(t);
+        }
+        finalFiltered = filterSongCandidates(merged, q, cfg);
+      } catch {
+        // Continuation failure is non-fatal; keep page 1's filtered result.
+      }
+    }
+
+    recordSearchFilterTelemetry(finalFiltered);
+    return finalFiltered.kept.slice(0, limit);
   }
 
   /**
@@ -282,7 +341,10 @@ export class YouTubeSource implements MusicSource {
           thumbnails: n.thumbnails,
         });
       }
-      return toTracks(shaped, RELATED_LIMIT);
+      const rawTracks = toTracks(shaped, shaped.length);
+      const filtered = filterSongCandidates(rawTracks, "", loadSearchFilterConfig());
+      recordSearchFilterTelemetry(filtered);
+      return filtered.kept.slice(0, RELATED_LIMIT);
     } catch {
       // Never leak a PO-token / extraction failure into the radio pipeline.
       return [];

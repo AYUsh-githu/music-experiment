@@ -18,6 +18,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { clampNumericParam } from "@/lib/server/apiGuard";
 import { cachedQuery } from "@/lib/server/queryCache";
+import { SEARCH_FILTER_VERSION } from "@/lib/server/searchFilter";
 import { searchTracks, TRENDING_ENRICH_BUDGET_MS } from "@/lib/server/sources/resolver";
 import type { ApiError, Track } from "@/lib/types";
 
@@ -165,7 +166,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<{ ok: true
     const start = rotationStart(Date.now());
     const { value: fullRow, status } = await cachedQuery<Track[]>({
       namespace: "trending",
-      key: String(start),
+      key: `v${SEARCH_FILTER_VERSION}:${start}`,
       ttlMs: TRENDING_TTL_MS,
       staleMs: TRENDING_STALE_MS,
       isCacheable: (list) => Array.isArray(list) && list.length > 0,

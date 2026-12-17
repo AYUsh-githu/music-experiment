@@ -67,6 +67,12 @@ function emptyCounters(): PerfCounters {
     lyricsCacheMiss: 0,
     lyricsSkippedLong: 0,
     lyricsMiss4xx: 0,
+    searchDroppedLong: 0,
+    searchDroppedShort: 0,
+    searchDroppedLive: 0,
+    searchDemoted: 0,
+    searchBackfilled: 0,
+    searchContinuationFetched: 0,
   };
 }
 

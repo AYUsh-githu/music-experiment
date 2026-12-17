@@ -13,6 +13,7 @@ import {
   parseRequiredTextParam,
 } from "@/lib/server/apiGuard";
 import { cachedQuery, writeQueryCache } from "@/lib/server/queryCache";
+import { SEARCH_FILTER_VERSION } from "@/lib/server/searchFilter";
 import { getSearchEnrichBudgetMs, searchTracks } from "@/lib/server/sources/resolver";
 import type { ApiError, SearchResponse, Track } from "@/lib/types";
 
@@ -51,7 +52,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<SearchResp
     MIN_LIMIT,
     MAX_LIMIT,
   );
-  const cacheKey = `${normalizeSearchKey(q)}:${limit}`;
+  const cacheKey = `v${SEARCH_FILTER_VERSION}:${normalizeSearchKey(q)}:${limit}`;
 
   try {
     const { value: results, status } = await cachedQuery<Track[]>({
