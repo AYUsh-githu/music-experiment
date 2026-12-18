@@ -105,13 +105,28 @@ export const streamClients: readonly StreamClient[] = [
 export const STREAM_CLIENT = "ANDROID_VR";
 
 /**
- * Optional YouTube cookies / visitor data read from the environment. If present
- * they are passed to Innertube.create (visitor_data in particular improves how
- * reliably YouTube returns usable formats). The app runs WITHOUT these — they are
- * a strictly-optional enhancement, never required.
+ * Builds `Innertube.create(...)` options from env vars, trimming whitespace so
+ * blank values keep keyless operation (`session.logged_in = false`) while real
+ * `YTM_COOKIE` / `YTM_VISITOR_DATA` flow into `Session` -> `HTTPClient` for
+ * every `getBasicInfo(id, { client })` stream lookup (`VISIONOS` + matrix).
  */
-const YTM_COOKIE = process.env.YTM_COOKIE ?? undefined;
-const YTM_VISITOR_DATA = process.env.YTM_VISITOR_DATA ?? undefined;
+export function buildInnertubeCreateOptions(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): {
+  client_type: ClientType;
+  cookie?: string;
+  visitor_data?: string;
+} {
+  const cookie = env.YTM_COOKIE?.trim();
+  const visitorData = env.YTM_VISITOR_DATA?.trim();
+  return {
+    // Keep the session on WEB so search/related/health parse correctly.
+    client_type: SESSION_CLIENT,
+    // Optional PO-Token / auth helpers; strictly optional for keyless use.
+    ...(cookie ? { cookie } : {}),
+    ...(visitorData ? { visitor_data: visitorData } : {}),
+  };
+}
 
 let cached: Promise<InnertubeType> | null = null;
 
@@ -127,15 +142,7 @@ let cached: Promise<InnertubeType> | null = null;
 export function getInnertube(): Promise<InnertubeType> {
   configureYoutubeLogLevel();
   if (!cached) {
-    cached = Innertube.create({
-      // Keep the session on WEB so search/related/health parse correctly.
-      client_type: SESSION_CLIENT,
-      // Optional PO-Token helpers; both are strictly optional — without them the
-      // app still works (search on WEB, streaming via the per-request mobile
-      // client override). visitor_data improves format reliability.
-      ...(YTM_COOKIE ? { cookie: YTM_COOKIE } : {}),
-      ...(YTM_VISITOR_DATA ? { visitor_data: YTM_VISITOR_DATA } : {}),
-    }).catch((err: unknown) => {
+    cached = Innertube.create(buildInnertubeCreateOptions()).catch((err: unknown) => {
       // Reset the cache so a broken startup can be retried on the next request
       // instead of being cached-forever-failed.
       cached = null;

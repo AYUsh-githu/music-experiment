@@ -18,7 +18,7 @@ import { SaavnSource } from "@/lib/server/sources/SaavnSource";
 import { YtDlpSource } from "@/lib/server/sources/YtDlpSource";
 import { streamCache } from "@/lib/server/cache";
 import { shareInflight } from "@/lib/server/inflight";
-import { sanitizeLogText } from "@/lib/server/spawn";
+import { isYtDlpBinaryAvailable, sanitizeLogText } from "@/lib/server/spawn";
 import { filterSongCandidates, loadSearchFilterConfig } from "@/lib/server/searchFilter";
 import { bumpCounter, recordResolution } from "@/lib/server/telemetry";
 import type { StreamAttempt, StreamSourceId, Track } from "@/lib/types";
@@ -213,6 +213,16 @@ async function tryYtDlp(
   quality: "best" | "low",
   signal?: AbortSignal,
 ): Promise<EngineAttemptResult> {
+  if (!isYtDlpBinaryAvailable()) {
+    return {
+      attempt: {
+        source: "ytdlp",
+        outcome: "skipped",
+        ms: 0,
+        kind: "binary_missing",
+      },
+    };
+  }
   const t0 = Date.now();
   try {
     const yd =
@@ -299,6 +309,19 @@ async function resolveHedgedPrimary(
     const sec = await tryYtDlp(track, quality);
     attempts.push(sec.attempt);
     return sec.resolved;
+  }
+
+  // Primary did not finish within HEDGE_DELAY_MS; only hedge onto yt-dlp when present.
+  if (!isYtDlpBinaryAvailable()) {
+    const res = await pPrimary;
+    attempts.push(res.attempt);
+    attempts.push({
+      source: "ytdlp",
+      outcome: "skipped",
+      ms: 0,
+      kind: "binary_missing",
+    });
+    return res.resolved;
   }
 
   // Primary did not finish within HEDGE_DELAY_MS → start secondary in parallel.
@@ -470,7 +493,7 @@ async function resolveStreamLeader(
       try {
         // resolveStreamFor searches Saavn by the track's cleaned title/artist and
         // resolves the *Saavn* song id it finds — NOT the YouTube videoId (Bug #4).
-        const sn = await sources.saavn.resolveStreamFor(track);
+        const sn = await sources.saavn.resolveStreamFor(track, quality);
         const ms = Date.now() - t0;
         if (sn.url) {
           resolved = { ...sn, source: "saavn" };

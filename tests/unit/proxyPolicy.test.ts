@@ -78,7 +78,13 @@ describe("proxyPolicy", () => {
     );
     assert.equal(isProxyTargetAllowed("https://saavn.dev/song.mp3", policy), true);
     assert.equal(isProxyTargetAllowed("https://cdn.mzstatic.com/a.m4a", policy), true);
-    assert.equal(isProxyTargetAllowed("https://aac.saavncdn.com/a.mp3", policy), true);
+    assert.equal(isProxyTargetAllowed("https://aac.saavncdn.com/123/a_320.mp4", policy), true);
+    assert.equal(isProxyTargetAllowed("https://c.saavncdn.com/123/cover-500x500.jpg", policy), true);
+    assert.equal(isProxyTargetAllowed("https://h.saavncdn.com/123/a_160.mp4", policy), true);
+    assert.equal(isProxyTargetAllowed("https://sklktecdnems01.cdnsrv.jio.com/a.mp4", policy), true);
+    assert.equal(isProxyTargetAllowed("https://www.jiosaavn.com/api.php", policy), true);
+    assert.equal(isProxyTargetAllowed("http://aac.saavncdn.com/123/a_320.mp4", policy), false);
+    assert.equal(isProxyTargetAllowed("https://aac.saavncdn.com:8443/123/a_320.mp4", policy), false);
 
     // Trailing dots are not stripped by Node URL and must fail.
     assert.equal(isProxyTargetAllowed("https://rr1.googlevideo.com./x", policy), false);

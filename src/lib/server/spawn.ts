@@ -133,6 +133,71 @@ export function resolveYtDlpBinary(): string {
   return "yt-dlp";
 }
 
+const YTDLP_BIN_CACHE_KEY = "__sonic_ytdlp_bin_available_v1__";
+
+function findExecutableOnPath(command: string): boolean {
+  const pathEnv = process.env.PATH ?? "";
+  if (!pathEnv) return false;
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const exts =
+    process.platform === "win32"
+      ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
+          .split(";")
+          .map((e) => e.trim())
+          .filter(Boolean)
+      : [""];
+  const hasExt = process.platform === "win32" && path.extname(command).length > 0;
+  const candidates = hasExt ? [command] : exts.map((ext) => `${command}${ext}`);
+
+  for (const dir of dirs) {
+    for (const candidate of candidates) {
+      try {
+        const full = path.join(dir, candidate);
+        if (
+          fs.existsSync(/* turbopackIgnore: true */ full) &&
+          fs.statSync(/* turbopackIgnore: true */ full).isFile()
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore unreadable PATH directories.
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks once per resolved binary path (cached on `globalThis`) whether a
+ * `yt-dlp` executable exists on disk or on `PATH`. Prevents serverless runtimes
+ * like Vercel from spawning `execFile` and logging ENOENT on every request.
+ */
+export function isYtDlpBinaryAvailable(binOverride?: string): boolean {
+  const bin = binOverride ?? resolveYtDlpBinary();
+  const g = globalThis as Record<string, unknown>;
+  let cache = g[YTDLP_BIN_CACHE_KEY] as Map<string, boolean> | undefined;
+  if (!(cache instanceof Map)) {
+    cache = new Map<string, boolean>();
+    g[YTDLP_BIN_CACHE_KEY] = cache;
+  }
+
+  const cached = cache.get(bin);
+  if (cached !== undefined) return cached;
+
+  const isPathLike = bin.includes("/") || bin.includes("\\") || path.isAbsolute(bin);
+  let exists = false;
+  try {
+    exists = isPathLike
+      ? fs.existsSync(/* turbopackIgnore: true */ bin) &&
+        fs.statSync(/* turbopackIgnore: true */ bin).isFile()
+      : findExecutableOnPath(bin);
+  } catch {
+    exists = false;
+  }
+  cache.set(bin, exists);
+  return exists;
+}
+
 /**
  * Normalizes the exit code out of an execFile error. execFile reports a
  * non-zero process exit as an Error whose `code` is the numeric exit code,

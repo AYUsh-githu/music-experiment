@@ -32,12 +32,13 @@ describe(".env.example completeness", () => {
       if (m) documented.add(m[1]);
     }
 
+    const SYSTEM_ENV_VARS = new Set(["NODE_ENV", "PATH", "PATHEXT"]);
     const used = new Set<string>(["SONIC_ALLOWED_HOSTS", "SONIC_PROXY_TEST_ORIGINS"]);
     for (const dir of [path.join(root, "src"), path.join(root, "scripts")]) {
       for (const file of walkFiles(dir)) {
         const text = fs.readFileSync(file, "utf8");
         for (const match of text.matchAll(/process\.env\.([A-Z][A-Z0-9_]+)/g)) {
-          if (match[1] !== "NODE_ENV") {
+          if (!SYSTEM_ENV_VARS.has(match[1])) {
             used.add(match[1]);
           }
         }

@@ -31,6 +31,7 @@ export function isRemoteHostAllowed(hostname: string): boolean {
     (host.endsWith(".mzstatic.com") && host.length > ".mzstatic.com".length) ||
     (host.endsWith(".saavncdn.com") && host.length > ".saavncdn.com".length) ||
     (host.endsWith(".cdn.jio.com") && host.length > ".cdn.jio.com".length) ||
+    (host.endsWith(".cdnsrv.jio.com") && host.length > ".cdnsrv.jio.com".length) ||
     (host.endsWith(".jiosaavn.com") && host.length > ".jiosaavn.com".length) ||
     host === "saavn.dev"
   );

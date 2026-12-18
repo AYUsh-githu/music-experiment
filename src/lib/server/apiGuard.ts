@@ -73,18 +73,33 @@ export function parseAuthority(
   return port !== undefined ? { host, port } : { host };
 }
 
-/** Builds guard configuration from `SONIC_ALLOWED_HOSTS` (comma-separated). */
+/** Builds guard configuration from `SONIC_ALLOWED_HOSTS` (comma-separated),
+ *  plus Vercel's system hostnames automatically when `VERCEL === "1"`. */
 export function loadApiGuardConfig(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ApiGuardConfig {
   const allowedHosts: ParsedAuthority[] = [];
+  const seen = new Set<string>();
+  const addEntry = (rawEntry: string | undefined, allowBareIpv6 = false) => {
+    const parsed = parseAuthority(rawEntry, { allowBareIpv6 });
+    if (!parsed) return;
+    const key = parsed.port !== undefined ? `${parsed.host}:${parsed.port}` : parsed.host;
+    if (seen.has(key)) return;
+    seen.add(key);
+    allowedHosts.push(parsed);
+  };
+
   const raw = env.SONIC_ALLOWED_HOSTS ?? "";
   for (const part of raw.split(",")) {
-    const parsed = parseAuthority(part, { allowBareIpv6: true });
-    if (parsed) {
-      allowedHosts.push(parsed);
-    }
+    addEntry(part, true);
   }
+
+  if (env.VERCEL === "1") {
+    addEntry(env.VERCEL_PROJECT_PRODUCTION_URL);
+    addEntry(env.VERCEL_URL);
+    addEntry(env.VERCEL_BRANCH_URL);
+  }
+
   return { allowedHosts };
 }
 

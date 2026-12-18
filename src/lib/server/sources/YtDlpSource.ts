@@ -29,7 +29,12 @@
  * `source: 'ytdlp'`.
  */
 
-import { runYtDlp, sanitizeLogText, type SpawnResult } from "@/lib/server/spawn";
+import {
+  isYtDlpBinaryAvailable,
+  runYtDlp,
+  sanitizeLogText,
+  type SpawnResult,
+} from "@/lib/server/spawn";
 import { healthCache, TTLCache } from "@/lib/server/cache";
 import { buildProxyUrl } from "@/lib/server/http";
 import { shareInflight } from "@/lib/server/inflight";
@@ -400,6 +405,18 @@ export class YtDlpSource {
       };
     }
 
+    if (!isYtDlpBinaryAvailable()) {
+      return {
+        hits: [],
+        failure: {
+          kind: "binary_missing",
+          exitCode: null,
+          timedOut: false,
+          detail: "yt-dlp binary not found",
+        },
+      };
+    }
+
     const startMs = Date.now();
     const spawn = await this.run(
       [
@@ -503,6 +520,21 @@ export class YtDlpSource {
         expiresSec: 0,
         source: "ytdlp",
         failure: { kind: "unknown", exitCode: null, timedOut: false, detail: "aborted" },
+      };
+    }
+
+    if (!isYtDlpBinaryAvailable()) {
+      return {
+        url: "",
+        format: "",
+        expiresSec: 0,
+        source: "ytdlp",
+        failure: {
+          kind: "binary_missing",
+          exitCode: null,
+          timedOut: false,
+          detail: "yt-dlp binary not found",
+        },
       };
     }
 
@@ -673,6 +705,10 @@ export class YtDlpSource {
    * complete well inside the 8s probe budget.
    */
   async isAvailable(): Promise<boolean> {
+    if (!isYtDlpBinaryAvailable()) {
+      healthCache.set("ytdlp", false);
+      return false;
+    }
     const cached = healthCache.get("ytdlp");
     if (cached !== undefined) return cached;
 
@@ -704,6 +740,9 @@ export class YtDlpSource {
    * Returns only `{ ok, kind?, ms }` — never the URL or video id.
    */
   async probeExtract(): Promise<{ ok: boolean; kind?: string; ms: number }> {
+    if (!isYtDlpBinaryAvailable()) {
+      return { ok: false, kind: "binary_missing", ms: 0 };
+    }
     const startMs = Date.now();
     const spawn = await this.run(
       [

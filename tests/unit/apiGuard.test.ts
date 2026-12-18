@@ -74,6 +74,54 @@ describe("apiGuard Host / Origin / Sec-Fetch-Site validation", () => {
     );
   });
 
+  it("auto-allows Vercel production, deployment, and branch hosts only when VERCEL=1", () => {
+    const localCfg = loadApiGuardConfig({
+      VERCEL_PROJECT_PRODUCTION_URL: "music-experiment.vercel.app",
+      VERCEL_URL: "music-experiment-abc123.vercel.app",
+      VERCEL_BRANCH_URL: "music-experiment-git-main.vercel.app",
+    });
+    assert.equal(
+      evaluateApiRequest({ path: "/api/search", host: "music-experiment.vercel.app" }, localCfg)
+        .allow,
+      false,
+    );
+
+    const vercelCfg = loadApiGuardConfig({
+      VERCEL: "1",
+      VERCEL_PROJECT_PRODUCTION_URL: "music-experiment.vercel.app",
+      VERCEL_URL: "music-experiment-abc123.vercel.app",
+      VERCEL_BRANCH_URL: "music-experiment-git-main.vercel.app",
+      SONIC_ALLOWED_HOSTS: "custom.example",
+    });
+
+    for (const host of [
+      "music-experiment.vercel.app",
+      "music-experiment-abc123.vercel.app",
+      "music-experiment-git-main.vercel.app",
+      "custom.example",
+      "localhost:3000",
+    ]) {
+      assert.equal(
+        evaluateApiRequest(
+          {
+            path: "/api/stream",
+            host,
+            origin: `https://${host}`,
+            secFetchSite: "same-origin",
+          },
+          vercelCfg,
+        ).allow,
+        true,
+        `Expected allowed on Vercel for host=${host}`,
+      );
+    }
+
+    assert.equal(
+      evaluateApiRequest({ path: "/api/stream", host: "evil.vercel.app" }, vercelCfg).allow,
+      false,
+    );
+  });
+
   it("checks Origin and Sec-Fetch-Site headers strictly when present", () => {
     const cfg = loadApiGuardConfig({});
 

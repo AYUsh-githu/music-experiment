@@ -16,6 +16,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { TTLCache } from "@/lib/server/cache";
 import {
   getConfiguredJsRuntime,
+  isYtDlpBinaryAvailable,
   resolveYtDlpBinary,
   runYtDlp,
   sanitizeLogText,
@@ -72,17 +73,8 @@ function safeJsRuntimeLabel(): string {
 }
 
 async function getYtDlpVersion(bin: string): Promise<{ present: boolean; version: string | null }> {
-  const isPathLike = bin.includes("/") || bin.includes("\\") || path.isAbsolute(bin);
-  let existsOnDisk = false;
-  if (isPathLike) {
-    try {
-      existsOnDisk = fs.existsSync(bin);
-    } catch {
-      existsOnDisk = false;
-    }
-    if (!existsOnDisk) {
-      return { present: false, version: null };
-    }
+  if (!isYtDlpBinaryAvailable(bin)) {
+    return { present: false, version: null };
   }
 
   const state = getState();
@@ -96,6 +88,16 @@ async function getYtDlpVersion(bin: string): Promise<{ present: boolean; version
     const version = sanitizeLogText(res.stdout.trim(), 64);
     state.versionCache.set("version", version);
     return { present: true, version };
+  }
+
+  const isPathLike = bin.includes("/") || bin.includes("\\") || path.isAbsolute(bin);
+  let existsOnDisk = false;
+  if (isPathLike) {
+    try {
+      existsOnDisk = fs.existsSync(bin);
+    } catch {
+      existsOnDisk = false;
+    }
   }
 
   return {

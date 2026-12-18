@@ -1,23 +1,23 @@
 /**
- * JioSaavn music source — the plan's fallback audio/metadata backend.
+ * JioSaavn music source — self-contained full-track fallback backend.
  *
- * WHY it exists: the primary source (YouTube) breaks periodically (PO-Token /
- * 403) and iTunes previews are only 30s clips. Saavn gives full-length song
- * streams + real search results, so when saavn.dev is reachable it is the
- * strongest fallback in the three-source failover topology (YouTube → Saavn →
- * iTunes).
+ * Modes:
+ *   1) Custom API mode (`SAAVN_API_BASE` set): talks to the configured
+ *      `sumitkolhe/jiosaavn-api`-compatible REST server (`${base}/api/...`).
+ *   2) Direct mode (`SAAVN_API_BASE` unset): calls JioSaavn's official web API
+ *      (`https://www.jiosaavn.com/api.php`) directly and decrypts
+ *      `encrypted_media_url` locally with Node's built-in `crypto` so full-track
+ *      playback works on Vercel / serverless without relying on `saavn.dev`.
  *
- * STATUS (verified this phase): the public instance `https://saavn.dev` is
- * CURRENTLY DOWN in this environment (ENOTFOUND). This source is therefore
- * written "hot" — fully implemented, correct, and probing — so the moment the
- * host resolves, failover works with ZERO code changes. Every network call
- * goes through fetchJson (already constructs the "saavn" error source from the
- * URL), and every method maps failures into typed ServiceError — never a raw
- * exception.
- *
- * The base URL is deliberately centralized in one const: if the instance
- * moves, restoring Saavn is a one-line edit here.
+ * Cipher note (OpenSSL 3 / Node 20–24):
+ *   JioSaavn encrypts media URLs with single DES-ECB using the public 8-byte
+ *   key `"38346591"`. OpenSSL 3 disables legacy `des-ecb` by default
+ *   (`ERR_OSSL_EVP_UNSUPPORTED`), so we use `des-ede3-ecb` with the tripled
+ *   24-byte key `K || K || K`, which is mathematically identical to single
+ *   DES-ECB (`D_K(E_K(D_K(C))) = D_K(C)`) and works natively without
+ *   `--openssl-legacy-provider`.
  */
+import * as crypto from "node:crypto";
 import { healthCache, TTLCache } from "@/lib/server/cache";
 import { buildProxyUrl, fetchJson } from "@/lib/server/http";
 import { pickBestScoredCandidate } from "@/lib/server/match";
@@ -25,50 +25,159 @@ import { cleanTrackQuery } from "@/lib/server/text";
 import type { Track, SearchOpts, StreamResult } from "@/lib/types";
 import type { MusicSource, ServiceError } from "@/lib/server/sources/types";
 
-/**
- * Base URL for the Saavn unofficial API. Read from SAAVN_API_BASE so a
- * self-hosted instance (the sumitkolhe/jiosaavn-api clone) can replace the
- * public saavn.dev host, falling back to saavn.dev when the env var is unset
- * (ZERO-secret default). ENDPOINT TREE NOTE: the env var is the host root
- * (e.g. `http://localhost:3001`); both the clone and saavn.dev expose their
- * API under an `/api` path prefix, so we append `/api` here. Endpoints below
- * join with `${BASE}/<path>`; never leave a trailing slash.
- */
-function apiBase(): string {
-  const configured = process.env.SAAVN_API_BASE;
-  if (configured) return `${configured.replace(/\/+$/, "")}/api`;
-  return "https://saavn.dev/api";
-}
+const DIRECT_API_BASE = "https://www.jiosaavn.com/api.php";
+const DIRECT_HEADERS: Readonly<Record<string, string>> = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  Accept: "application/json",
+};
 
-/** Highest→lowest quality preference when picking a downloadUrl entry. */
-const QUALITY_ORDER = ["320kbps", "160kbps", "12kbps"] as const;
+/** Public JioSaavn DES-ECB key (8 ASCII bytes), tripled for OpenSSL 3 `des-ede3-ecb`. */
+const SAAVN_DES_KEY_8 = Buffer.from("38346591", "utf8");
+const SAAVN_DES_KEY_24 = Buffer.concat([SAAVN_DES_KEY_8, SAAVN_DES_KEY_8, SAAVN_DES_KEY_8]);
 
-/** MIME echoed to /api/proxy; saavn.dev exposes MP3 streams. */
-const STREAM_MIME = "audio/mp3";
+/** Highest→lowest quality preference when picking a custom-API downloadUrl entry. */
+const QUALITY_ORDER_BEST = ["320kbps", "160kbps", "96kbps", "48kbps", "12kbps"] as const;
+const QUALITY_ORDER_LOW = ["96kbps", "160kbps", "48kbps", "320kbps", "12kbps"] as const;
 
-/** Proxied stream URLs from saavn.dev CDNs are stable; 1h is plenty. */
+/** Proxied stream URLs from JioSaavn CDNs are stable; 1h is plenty. */
 const STREAM_EXPIRY_SEC = 3600;
-
-/** DSP string sent with every search query so pagination stays aligned. */
 const DEFAULT_LIMIT = 20;
 
+const ID_CACHE_KEY = "__sonic_saavn_id_cache_v1__";
+
+function getIdCache(): TTLCache<string> {
+  const g = globalThis as Record<string, unknown>;
+  const existing = g[ID_CACHE_KEY];
+  if (existing instanceof TTLCache) return existing as TTLCache<string>;
+  const fresh = new TTLCache<string>(60 * 60 * 1000, 256);
+  g[ID_CACHE_KEY] = fresh;
+  return fresh;
+}
+
+function getCustomApiBase(): string | null {
+  const configured = (process.env.SAAVN_API_BASE ?? "").trim();
+  if (!configured) return null;
+  return `${configured.replace(/\/+$/, "")}/api`;
+}
+
+function isDirectMode(): boolean {
+  return getCustomApiBase() === null;
+}
+
+function buildDirectSearchUrl(query: string, limit: number): string {
+  const params = new URLSearchParams({
+    __call: "search.getResults",
+    _format: "json",
+    _marker: "0",
+    api_version: "4",
+    ctx: "web6dot0",
+    q: query,
+    p: "1",
+    n: String(limit),
+  });
+  return `${DIRECT_API_BASE}?${params.toString()}`;
+}
+
+function buildDirectSongUrl(id: string): string {
+  const params = new URLSearchParams({
+    __call: "song.getDetails",
+    _format: "json",
+    _marker: "0",
+    api_version: "4",
+    ctx: "web6dot0",
+    pids: id,
+  });
+  return `${DIRECT_API_BASE}?${params.toString()}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Public pure helpers (tested directly by tests/unit/saavnSource.test.ts)    */
+/* -------------------------------------------------------------------------- */
+
+/** Decodes common HTML entities returned inside JioSaavn JSON strings. */
+export function decodeSaavnHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
 /**
- * TTL cache mapping a cleaned search query → the chosen Saavn song id.
- *
- * WHY: resolveStreamFor pays a network search per unique track. Re-resolving
- * the same track repeatedly (each /api/stream call goes through failover) would
- * re-hit Saavn every time. Keying on the *cleaned* query string (via
- * cleanTrackQuery) keeps the mapping stable and lets repeated resolves for the
- * same track share one search. 1h matches the iTunes/Saavn metadata cadence.
+ * Decrypts a base64 `encrypted_media_url` from JioSaavn's web API using
+ * OpenSSL 3-compatible `des-ede3-ecb` (`K || K || K` === single `des-ecb`).
+ * Upgrades `http://` on JioSaavn CDN hosts to `https://` so `/api/proxy`'s
+ * HTTPS-only remote policy accepts it. Returns `""` on any malformed input.
  */
-const idCache = new TTLCache<string>(60 * 60 * 1000, 256);
+export function decryptSaavnMediaUrl(encryptedMediaUrl: string): string {
+  const trimmed = (encryptedMediaUrl ?? "").trim();
+  if (!trimmed) return "";
+
+  try {
+    const decipher = crypto.createDecipheriv("des-ede3-ecb", SAAVN_DES_KEY_24, null);
+    decipher.setAutoPadding(true);
+    const decrypted = Buffer.concat([
+      decipher.update(trimmed, "base64"),
+      decipher.final(),
+    ])
+      .toString("utf8")
+      .trim();
+
+    if (!decrypted) return "";
+    const parsed = new URL(decrypted);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === "http:" &&
+      (host.endsWith(".saavncdn.com") || host.endsWith(".jiosaavn.com") || host.endsWith(".cdn.jio.com"))
+    ) {
+      parsed.protocol = "https:";
+    }
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Rewrites a decrypted JioSaavn media URL to the preferred bitrate suffix:
+ *   - `best`: `_320` when `has320kbps` is true, else `_160` (never fabricating `_320`).
+ *   - `low`:  `_96` when a bitrate suffix is present.
+ */
+export function buildSaavnQualityUrl(
+  baseUrl: string,
+  has320kbps: boolean,
+  quality: "best" | "low",
+): string {
+  const trimmed = (baseUrl ?? "").trim();
+  if (!trimmed) return "";
+
+  const suffixRe = /_(?:12|48|96|160|320)(\.(?:mp4|m4a|aac|mp3))(?=[?#]|$)/i;
+  if (!suffixRe.test(trimmed)) return trimmed;
+
+  if (quality === "low") {
+    return trimmed.replace(suffixRe, "_96$1");
+  }
+  return trimmed.replace(suffixRe, has320kbps ? "_320$1" : "_160$1");
+}
+
+/** Derives the honest audio MIME type from a JioSaavn CDN URL path. */
+export function mimeOfSaavnUrl(url: string): string {
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    if (pathname.endsWith(".mp3")) return "audio/mp3";
+    if (pathname.endsWith(".aac")) return "audio/aac";
+  } catch {
+    // Fall back to MP4 (default for JioSaavn decrypted AAC streams).
+  }
+  return "audio/mp4";
+}
 
 /* -------------------------------------------------------------------------- */
-/* Defensive payload shapes (saavn.dev is an unofficial, evolving API).        */
+/* Defensive payload shapes (custom API + direct api.php v4/v1)               */
 /* -------------------------------------------------------------------------- */
 
-/** A raw song row from saavn.dev. All fields optional so a slightly-off
- *  payload degrades to a skipped row / [] — never a crash. */
 interface SaavnSong {
   id?: string;
   name?: string;
@@ -76,20 +185,151 @@ interface SaavnSong {
   image?: { quality?: string; url?: string }[];
   artists?: { primary?: { name?: string }[] };
   downloadUrl?: { quality?: string; url?: string }[];
+  encryptedMediaUrl?: string;
+  has320kbps?: boolean;
 }
 
-/** Search response envelope: { success: true, data: { results: [...] } }. */
 interface SaavnSearchResponse {
   success?: boolean;
   data?: { results?: SaavnSong[] };
 }
 
-/** Song lookup envelope. NOTE: the self-hosted clone returns `data` as an ARRAY
- *  of songs (data[0] holds the resolved song) while saavn.dev returns a single
- *  object; tolerate both so one resolver serves either backend. */
 interface SaavnSongResponse {
   success?: boolean;
   data?: SaavnSong | SaavnSong[];
+}
+
+interface DirectSaavnRawSong {
+  id?: unknown;
+  title?: unknown;
+  song?: unknown;
+  image?: unknown;
+  duration?: unknown;
+  encrypted_media_url?: unknown;
+  "320kbps"?: unknown;
+  primary_artists?: unknown;
+  singers?: unknown;
+  more_info?: {
+    duration?: unknown;
+    encrypted_media_url?: unknown;
+    "320kbps"?: unknown;
+    artistMap?: {
+      primary_artists?: Array<{ name?: unknown }>;
+    };
+    singers?: unknown;
+    primary_artists?: unknown;
+  };
+}
+
+interface DirectSaavnSearchResponse {
+  results?: unknown;
+}
+
+interface DirectSaavnSongDetailsResponse {
+  songs?: unknown;
+  [id: string]: unknown;
+}
+
+function parseBoolFlag(raw: unknown): boolean {
+  if (raw === true) return true;
+  if (typeof raw === "string") return raw.trim().toLowerCase() === "true";
+  return false;
+}
+
+function parseDurationSec(raw: unknown): number {
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : NaN;
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+function upgradeSaavnArtwork(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return trimmed.replace(/-(?:50x50|150x150)\./i, "-500x500.");
+}
+
+function extractDirectArtist(raw: DirectSaavnRawSong): string {
+  const primaryList = raw.more_info?.artistMap?.primary_artists;
+  if (Array.isArray(primaryList) && primaryList.length > 0) {
+    const names = primaryList
+      .map((a) => (typeof a?.name === "string" ? decodeSaavnHtmlEntities(a.name.trim()) : ""))
+      .filter(Boolean);
+    if (names.length > 0) return names[0];
+  }
+  const fallback =
+    (typeof raw.more_info?.primary_artists === "string" && raw.more_info.primary_artists) ||
+    (typeof raw.primary_artists === "string" && raw.primary_artists) ||
+    (typeof raw.more_info?.singers === "string" && raw.more_info.singers) ||
+    (typeof raw.singers === "string" && raw.singers) ||
+    "";
+  if (!fallback.trim()) return "Unknown";
+  return decodeSaavnHtmlEntities(fallback.split(",")[0]?.trim() || "Unknown");
+}
+
+/** Normalizes one raw row from `www.jiosaavn.com/api.php` into `SaavnSong`. */
+export function parseDirectSaavnSong(input: unknown): SaavnSong | null {
+  if (!input || typeof input !== "object") return null;
+  const raw = input as DirectSaavnRawSong;
+
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  const rawTitle =
+    typeof raw.title === "string"
+      ? raw.title
+      : typeof raw.song === "string"
+        ? raw.song
+        : "";
+  const name = decodeSaavnHtmlEntities(rawTitle.trim());
+  if (!id || !name) return null;
+
+  const duration = parseDurationSec(raw.more_info?.duration ?? raw.duration);
+  const artist = extractDirectArtist(raw);
+  const artwork = upgradeSaavnArtwork(raw.image);
+  const encRaw =
+    typeof raw.more_info?.encrypted_media_url === "string"
+      ? raw.more_info.encrypted_media_url
+      : typeof raw.encrypted_media_url === "string"
+        ? raw.encrypted_media_url
+        : "";
+  const has320kbps = parseBoolFlag(raw.more_info?.["320kbps"] ?? raw["320kbps"]);
+
+  const song: SaavnSong = {
+    id,
+    name,
+    duration,
+    image: artwork ? [{ quality: "500x500", url: artwork }] : [],
+    artists: { primary: [{ name: artist }] },
+    has320kbps,
+  };
+  if (encRaw.trim()) {
+    song.encryptedMediaUrl = encRaw.trim();
+  }
+  return song;
+}
+
+/** Extracts normalized `SaavnSong[]` from a direct `search.getResults` payload. */
+export function parseDirectSaavnSearchResponse(body: unknown): SaavnSong[] {
+  if (!body || typeof body !== "object") return [];
+  const results = (body as DirectSaavnSearchResponse).results;
+  if (!Array.isArray(results)) return [];
+  const out: SaavnSong[] = [];
+  for (const row of results) {
+    const parsed = parseDirectSaavnSong(row);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+/** Extracts one normalized `SaavnSong` from a direct `song.getDetails` payload. */
+export function parseDirectSaavnSongDetails(body: unknown, id: string): SaavnSong | null {
+  if (!body || typeof body !== "object") return null;
+  const obj = body as DirectSaavnSongDetailsResponse;
+  if (Array.isArray(obj.songs) && obj.songs.length > 0) {
+    return parseDirectSaavnSong(obj.songs[0]);
+  }
+  if (id && obj[id]) {
+    return parseDirectSaavnSong(obj[id]);
+  }
+  return null;
 }
 
 /** Builds a typed ServiceError with the 'saavn' source label. */
@@ -97,50 +337,60 @@ function saavnError(code: string, message: string): ServiceError {
   return { ok: false, code, message, source: "saavn" };
 }
 
-/** Matches the optional chaining on a possibly-absent results array. */
 function emptySongs(): SaavnSong[] {
   return [];
+}
+
+function buildDirectStreamResult(
+  song: SaavnSong,
+  quality: "best" | "low",
+): StreamResult | null {
+  if (!song.encryptedMediaUrl) return null;
+  const decrypted = decryptSaavnMediaUrl(song.encryptedMediaUrl);
+  if (!decrypted) return null;
+  const finalUrl = buildSaavnQualityUrl(decrypted, Boolean(song.has320kbps), quality);
+  if (!finalUrl) return null;
+  const mime = mimeOfSaavnUrl(finalUrl);
+  return {
+    url: buildProxyUrl(finalUrl, mime),
+    format: mime,
+    expiresSec: STREAM_EXPIRY_SEC,
+  };
 }
 
 export class SaavnSource implements MusicSource {
   readonly id = "saavn" as const;
 
-  /**
-   * Searches JioSaavn songs and normalizes the hits into Tracks.
-   *
-   * WHY: search builds only metadata + ids (`saavn:${song.id}`); streams are
-   * resolved lazily at play time via getStream (they expire and cost a lookup).
-   * We reuse the song's own `id` as videoId — the getStream endpoint keys off it.
-   * Defensive: any malformed row (missing id/name/artwork) is skipped rather
-   * than crashing the whole result set.
-   */
   async search(q: string, opts?: SearchOpts): Promise<Track[]> {
     const limit = opts?.limit ?? DEFAULT_LIMIT;
-    const query = encodeURIComponent(q);
-    const url = `${apiBase()}/search/songs?query=${query}&limit=${limit}`;
+    const songs = await this.searchSongs(q, limit);
+    return normalizeResults(songs);
+  }
 
-    const body = await fetchJson<SaavnSearchResponse>(url);
-    return normalizeResults(body.data?.results ?? emptySongs());
+  private async searchSongs(query: string, limit: number): Promise<SaavnSong[]> {
+    const customBase = getCustomApiBase();
+    if (customBase) {
+      const url = `${customBase}/search/songs?query=${encodeURIComponent(query)}&limit=${limit}`;
+      const body = await fetchJson<SaavnSearchResponse>(url);
+      return body.data?.results ?? emptySongs();
+    }
+
+    const url = buildDirectSearchUrl(query, limit);
+    const body = await fetchJson<DirectSaavnSearchResponse>(url, {
+      headers: DIRECT_HEADERS,
+    });
+    return parseDirectSaavnSearchResponse(body);
   }
 
   /**
-   * Resolves a playable stream for an arbitrary track via a search-then-lookup.
-   *
-   * WHY this exists (Bug #4): the resolver previously passed a *YouTube* video id
-   * into getStream (the `/songs/{id}` endpoint), but that endpoint expects a
-   * numeric Saavn song id — so the fallback never matched. This method bridges
-   * the gap by deriving Saavn's id from the track's cleaned title/artist:
-   *   1) search Saavn for the cleaned `<title> <artist>` query,
-   *   2) pick the best hit (duration within ±3s of the track when known,
-   *      otherwise the first hit),
-   *   3) resolve the selected hit's proxy URL — reusing the row's own
-   *      downloadUrl when present, else the `/songs/{id}` lookup via getStream,
-   *   4) cache the query→id mapping (1h) so repeated resolves skip re-searching.
-   *
-   * Fails soft with a typed ServiceError (STREAM_UNAVAILABLE) when Saavn finds
-   * nothing usable, so the resolver continues to fail over to iTunes.
+   * Resolves a playable stream for an arbitrary track via search-then-match.
+   * Uses `match.ts` scoring/duration validation before caching or returning a
+   * stream so wrong songs are never served.
    */
-  async resolveStreamFor(track: Track): Promise<StreamResult> {
+  async resolveStreamFor(
+    track: Track,
+    quality: "best" | "low" = "best",
+  ): Promise<StreamResult> {
     const query = cleanTrackQuery(track);
     if (!query) {
       throw saavnError("STREAM_UNAVAILABLE", "No clean title/artist to search Saavn with");
@@ -150,102 +400,94 @@ export class SaavnSource implements MusicSource {
       typeof track.duration === "number" && Number.isFinite(track.duration) && track.duration > 0
         ? Math.round(track.duration)
         : 0;
-    const cacheKey = `${query}:${durKey}`;
+    const modePrefix = isDirectMode() ? "direct" : "api";
+    const cacheKey = `${modePrefix}:${query}:${durKey}`;
+    const idCache = getIdCache();
 
-    // Cache hit: reuse the known id without re-searching — populated only
-    // AFTER a candidate passed scoreCandidate verification.
     const cachedId = idCache.get(cacheKey);
     if (cachedId) {
-      return this.resolveById(cachedId);
+      return this.resolveById(cachedId, quality);
     }
 
-    const url = `${apiBase()}/search/songs?query=${encodeURIComponent(query)}&limit=${DEFAULT_LIMIT}`;
-    const body = await fetchJson<SaavnSearchResponse>(url);
-    const results = body.data?.results ?? emptySongs();
+    const results = await this.searchSongs(query, DEFAULT_LIMIT);
     const chosen = pickBestMatch(results, track);
 
     if (!chosen?.id) {
       throw saavnError("STREAM_UNAVAILABLE", `No Saavn match for "${query}"`);
     }
 
-    // Persist the mapping only AFTER the candidate was accepted by the scorer.
+    // Cache query → id only AFTER passing scoreCandidate verification.
     idCache.set(cacheKey, chosen.id);
 
-    // Prefer the search row's own downloadUrl (avoids a second lookup); the row
-    // may not carry a playable entry, in which case getStream does /songs/{id}.
-    const directUrl = pickBestDownload(chosen.downloadUrl ?? []);
+    // Direct mode: search row already contains encrypted_media_url (saves a round-trip).
+    if (chosen.encryptedMediaUrl) {
+      const directResult = buildDirectStreamResult(chosen, quality);
+      if (directResult) return directResult;
+    }
+
+    // Custom API mode: reuse search row's downloadUrl when available.
+    const directUrl = pickBestDownload(chosen.downloadUrl ?? [], quality);
     if (directUrl) {
+      const mime = mimeOfSaavnUrl(directUrl);
       return {
-        url: buildProxyUrl(directUrl, STREAM_MIME),
-        format: STREAM_MIME,
+        url: buildProxyUrl(directUrl, mime),
+        format: mime,
         expiresSec: STREAM_EXPIRY_SEC,
       };
     }
-    return this.getStream(chosen.id);
+
+    return this.resolveById(chosen.id, quality);
   }
 
-  /**
-   * Resolves a direct, proxied audio URL for a song id.
-   *
-   * WHY: a search row carries no playable stream, so we look the song up by id
-   * (GET /songs/{id}) whose body carries `downloadUrl` entries. We pick the
-   * highest available quality (320kbps → 160kbps → 12kbps) and route it through
-   * buildProxyUrl so the browser <audio> element gets a same-origin URL (the
-   * saavn.dev CDN sends no CORS headers). When no downloadable URL exists we
-   * throw a typed STREAM_UNAVAILABLE so the resolver fails over — never return
-   * a broken URL.
-   */
-  async getStream(id: string): Promise<StreamResult> {
-    return this.resolveById(id);
+  async getStream(id: string, opts?: { quality?: "best" | "low" }): Promise<StreamResult> {
+    return this.resolveById(id, opts?.quality ?? "best");
   }
 
-  /** Shared /songs/{id} + pick-download step for both resolve-path call sites. */
-  private async resolveById(id: string): Promise<StreamResult> {
-    const songId = encodeURIComponent(id);
-    const url = `${apiBase()}/songs/${songId}`;
-
-    const body = await fetchJson<SaavnSongResponse>(url);
-    // The clone's /songs/{id} returns `data` as a single-element array; saavn.dev
-    // returns a single object. Unwrap the array form so the downloadUrl lookup
-    // below sees one song regardless of backend.
-    const song = Array.isArray(body.data) ? body.data[0] : body.data;
-    const downloadUrls = song?.downloadUrl ?? [];
-
-    const chosen = pickBestDownload(downloadUrls);
-    if (!chosen) {
-      throw saavnError(
-        "STREAM_UNAVAILABLE",
-        "No downloadable stream found for this Saavn song",
-      );
+  private async resolveById(id: string, quality: "best" | "low"): Promise<StreamResult> {
+    const customBase = getCustomApiBase();
+    if (customBase) {
+      const songId = encodeURIComponent(id);
+      const url = `${customBase}/songs/${songId}`;
+      const body = await fetchJson<SaavnSongResponse>(url);
+      const song = Array.isArray(body.data) ? body.data[0] : body.data;
+      const chosen = pickBestDownload(song?.downloadUrl ?? [], quality);
+      if (!chosen) {
+        throw saavnError(
+          "STREAM_UNAVAILABLE",
+          "No downloadable stream found for this Saavn song",
+        );
+      }
+      const mime = mimeOfSaavnUrl(chosen);
+      return {
+        url: buildProxyUrl(chosen, mime),
+        format: mime,
+        expiresSec: STREAM_EXPIRY_SEC,
+      };
     }
 
-    return {
-      url: buildProxyUrl(chosen, STREAM_MIME),
-      format: STREAM_MIME,
-      expiresSec: STREAM_EXPIRY_SEC,
-    };
+    const url = buildDirectSongUrl(id);
+    const body = await fetchJson<DirectSaavnSongDetailsResponse>(url, {
+      headers: DIRECT_HEADERS,
+    });
+    const song = parseDirectSaavnSongDetails(body, id);
+    const directResult = song ? buildDirectStreamResult(song, quality) : null;
+    if (!directResult) {
+      throw saavnError(
+        "STREAM_UNAVAILABLE",
+        "No downloadable stream found for this JioSaavn song",
+      );
+    }
+    return directResult;
   }
 
-  /**
-   * Related-tracks radio for Saavn.
-   *
-   * WHY it can be an empty stub: Phase-4 radio (per plan §4.2) resolves related
-   * tracks through the resolver's search fallback for Saavn rather than a
-   * dedicated /recommend endpoint — this source contributes no cheap dedicated
-   * call, so returning [] keeps cost at zero and delegates the value up.
-   */
   async getRelated(_id: string): Promise<Track[]> {
     return [];
   }
 
   /**
-   * Real liveness probe of the saavn.dev API, cached ~60s.
-   *
-   * WHY: isAvailable() gates whether the resolver attempts the Saavn fallback,
-   * and the whole point is that it must FLIP AUTOMATICALLY when the host comes
-   * back. A tiny 1-result search is a cheap, authoritative check; the result is
-   * cached in healthCache under "saavn" for 60s so repeated lookups reuse the
-   * answer instead of hammering the API.
+   * Real liveness probe cached ~60s in `healthCache`.
+   * Checks custom `SAAVN_API_BASE` if set, otherwise probes JioSaavn direct
+   * web API and validates the JSON payload contains a `results` array.
    */
   async isAvailable(): Promise<boolean> {
     const cached = healthCache.get("saavn");
@@ -253,10 +495,18 @@ export class SaavnSource implements MusicSource {
 
     const probe = async (): Promise<boolean> => {
       try {
-        await fetchJson<SaavnSearchResponse>(
-          `${apiBase()}/search/songs?query=test&limit=1`,
+        const customBase = getCustomApiBase();
+        if (customBase) {
+          await fetchJson<SaavnSearchResponse>(
+            `${customBase}/search/songs?query=test&limit=1`,
+          );
+          return true;
+        }
+        const body = await fetchJson<DirectSaavnSearchResponse>(
+          buildDirectSearchUrl("test", 1),
+          { headers: DIRECT_HEADERS },
         );
-        return true;
+        return Boolean(body && Array.isArray(body.results));
       } catch {
         return false;
       }
@@ -272,20 +522,10 @@ export class SaavnSource implements MusicSource {
 /* Helpers                                                                     */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Normalizes raw saavn.dev song rows into app Tracks, skipping malformed rows.
- *
- * @param results raw song rows from a search (or an empty list on missing data)
- * @returns normalized Tracks
- */
 function normalizeResults(results: SaavnSong[]): Track[] {
   const tracks: Track[] = [];
   for (const song of results) {
-    // Skip rows we can't key or display — no id → no stream resolution; no
-    // name → unusable in the queue UI. This keeps a slightly-off payload from
-    // ever crashing the list.
     if (!song.id || !song.name) continue;
-
     const artwork = largestArtwork(song);
     tracks.push({
       id: `saavn:${song.id}`,
@@ -295,36 +535,18 @@ function normalizeResults(results: SaavnSong[]): Track[] {
       artist: song.artists?.primary?.[0]?.name ?? "Unknown",
       duration: typeof song.duration === "number" ? song.duration : 0,
       artwork,
-      // Not enriched via iTunes — marked false so the client doesn't assume a match.
       matched: false,
     });
   }
   return tracks;
 }
 
-/**
- * Returns the largest/dominant artwork URL from a song row, or "" if none.
- *
- * WHY: saavn.dev `image` is an array of {quality, url} entries ordered
- * small→large (e.g. "50x50" → "500x500"). Taking the LAST entry yields the
- * largest cover the API provides — the same convention the client uses to swap
- * for an even larger art size when present.
- */
 function largestArtwork(song: SaavnSong): string {
   const images = song.image ?? [];
   const last = images.length > 0 ? images[images.length - 1] : undefined;
   return last?.url ?? "";
 }
 
-/**
- * Picks the best search hit for a track.
- *
- * WHY: a Saavn search returns several slightly-different rows (remix, cover,
- * live) and the first isn't always the canonical recording. When the requesting
- * track carries a real duration (> 0), bias toward a row whose duration is
- * within ±3s — that anonymity check strongly disambiguates the right version;
- * otherwise fall back to the first row. Returns undefined when there is no row.
- */
 function pickBestMatch(results: SaavnSong[], track: Track): SaavnSong | undefined {
   if (results.length === 0) return undefined;
   const picked = pickBestScoredCandidate("saavn", track, results, (song) => {
@@ -341,19 +563,14 @@ function pickBestMatch(results: SaavnSong[], track: Track): SaavnSong | undefine
   return picked?.item;
 }
 
-/**
- * Picks the highest-quality playable download URL from a song's downloadUrl.
- *
- * @param entries raw downloadUrl entries ({quality, url}) for one song
- * @returns the URL string of the best available quality, or "" if none playable
- *
- * WHY: saavn.dev lists the same stream at several bitrates. We want the best
- * audible quality, but only downstream if a real URL exists.
- */
-function pickBestDownload(entries: { quality?: string; url?: string }[]): string {
-  for (const quality of QUALITY_ORDER) {
+function pickBestDownload(
+  entries: { quality?: string; url?: string }[],
+  quality: "best" | "low",
+): string {
+  const order = quality === "low" ? QUALITY_ORDER_LOW : QUALITY_ORDER_BEST;
+  for (const q of order) {
     const entry = entries.find(
-      (d) => d?.quality === quality && typeof d?.url === "string" && d.url.length > 0,
+      (d) => d?.quality === q && typeof d?.url === "string" && d.url.length > 0,
     );
     if (entry?.url) return entry.url;
   }
