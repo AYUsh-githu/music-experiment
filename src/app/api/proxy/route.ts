@@ -19,8 +19,14 @@ import { invalidateStreamByTag } from "@/lib/server/sources/resolver";
 import {
   loadProxyPolicy,
   validateProxyUrl,
-  type ProxyPolicy,
 } from "@/lib/server/proxyPolicy";
+import {
+  configureProxyNetworkDefaults,
+  createHlsSegmentPrefetcher,
+  DEFAULT_ATTEMPT_TIMEOUT_MS,
+  fetchWithValidatedRedirects,
+  type ValidatedRedirectResult,
+} from "@/lib/server/proxyFetch";
 
 /** Non-browser UA so origin servers don't block on anti-bot heuristics. */
 const PROXY_UA = "Mozilla/5.0";
@@ -29,14 +35,13 @@ const PROXY_UA = "Mozilla/5.0";
  *  PROXY_HEADER_TIMEOUT_MS for tests). Cleared as soon as headers arrive so
  *  long-running streams are never cut mid-playback. */
 const DEFAULT_HEADER_TIMEOUT_MS = 20_000;
-const MAX_REDIRECT_HOPS = 3;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /** Max per-request upstream byte range for *.googlevideo.com.
  *  WHY: googlevideo returns HTTP 403 for open-ended (`bytes=0-`), missing-Range,
  *  and full-file ranges on mobile client URLs (IOS / ANDROID_VR), while bounded
  *  ranges <= ~1 MiB return 206 cleanly. */
 const GOOG_CHUNK_BYTES = 512 * 1024;
+const HLS_SEGMENT_BODY_TIMEOUT_MS = 20_000;
 
 interface ParsedByteRange {
   start: number;
@@ -127,77 +132,15 @@ function hasForbiddenUrlChars(s: string): boolean {
   return /[@\s\u0000-\u001f\u007f]/.test(s);
 }
 
-type RedirectFetchResult =
-  | { ok: true; response: Response; finalUrl: URL }
-  | { ok: false; response: NextResponse<ApiError> };
-
-/**
- * Fetches `initialUrl` with `redirect: "manual"` and follows at most
- * `MAX_REDIRECT_HOPS` redirects, re-validating every resolved `Location` URL
- * with `validateProxyUrl` before issuing the next request.
- */
-async function fetchWithValidatedRedirects(
-  initialUrl: URL,
-  init: Omit<RequestInit, "redirect">,
-  policy: ProxyPolicy,
-): Promise<RedirectFetchResult> {
-  let currentUrl = initialUrl;
-
-  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-    const res = await fetch(currentUrl, { ...init, redirect: "manual" });
-    if (!REDIRECT_STATUSES.has(res.status)) {
-      return { ok: true, response: res, finalUrl: currentUrl };
-    }
-
-    const location = res.headers.get("location");
-    // Drain/cancel the redirect body so upstream sockets are released cleanly.
-    await res.body?.cancel().catch(() => undefined);
-
-    if (!location || hop === MAX_REDIRECT_HOPS) {
-      return {
-        ok: false,
-        response: NextResponse.json(
-          {
-            ok: false,
-            code: "PROXY_FAILED",
-            message: "Stream proxy failed",
-          } satisfies ApiError,
-          { status: 502 },
-        ),
-      };
-    }
-
-    let nextRaw: string;
-    try {
-      nextRaw = new URL(location, currentUrl).toString();
-    } catch {
-      return {
-        ok: false,
-        response: forbid(),
-      };
-    }
-
-    const nextAllowed = validateProxyUrl(nextRaw, policy);
-    if (!nextAllowed) {
-      return {
-        ok: false,
-        response: forbid(),
-      };
-    }
-    currentUrl = nextAllowed;
-  }
-
-  return {
-    ok: false,
-    response: NextResponse.json(
-      {
-        ok: false,
-        code: "PROXY_FAILED",
-        message: "Stream proxy failed",
-      } satisfies ApiError,
-      { status: 502 },
-    ),
-  };
+function proxyFailed(): NextResponse<ApiError> {
+  return NextResponse.json(
+    {
+      ok: false,
+      code: "PROXY_FAILED",
+      message: "Stream proxy failed",
+    } satisfies ApiError,
+    { status: 502 },
+  );
 }
 
 /**
@@ -209,6 +152,8 @@ async function fetchWithValidatedRedirects(
  * key headers → pipe body back. Any fetch failure → 502 PROXY_FAILED.
  */
 export async function GET(request: NextRequest): Promise<Response> {
+  configureProxyNetworkDefaults();
+
   const sp = request.nextUrl.searchParams;
   const host = sp.get("host") ?? "";
   const path = sp.get("path") ?? "";
@@ -217,6 +162,22 @@ export async function GET(request: NextRequest): Promise<Response> {
   // Opaque stream-cache key echoed back by the resolver (see buildProxyUrl).
   // Purely a cache tag, never trusted for anything but eviction.
   const cacheTag = sp.get("ck") ?? "";
+
+  const evictCacheTag = (reason: string): boolean => {
+    if (!cacheTag) return false;
+    const evicted = invalidateStreamByTag(cacheTag);
+    console.warn(
+      `[api/proxy] ${reason} for ${host}${path} — ` +
+        (evicted ? `evicted stale cache entry "${cacheTag}"` : "no cache entry to evict"),
+    );
+    return evicted;
+  };
+
+  const toFailedResponse = (res: Extract<ValidatedRedirectResult, { ok: false }>, reason: string): NextResponse<ApiError> => {
+    if (res.kind === "forbidden") return forbid();
+    evictCacheTag(reason);
+    return proxyFailed();
+  };
 
   const policy = loadProxyPolicy();
 
@@ -283,6 +244,13 @@ export async function GET(request: NextRequest): Promise<Response> {
   request.signal.addEventListener("abort", onClientAbort, { once: true });
 
   const headerTimeoutMs = getHeaderTimeoutMs();
+  // Cap connect/header wait per attempt at 5s when overall header timeout allows
+  // so stalled handshakes fail fast & retry; when QA sets headerTimeoutMs <= 5s,
+  // let headerTimer own the deadline directly to preserve 504 PROXY_TIMEOUT.
+  const initialAttemptTimeoutMs =
+    headerTimeoutMs > DEFAULT_ATTEMPT_TIMEOUT_MS
+      ? DEFAULT_ATTEMPT_TIMEOUT_MS
+      : undefined;
   const headerTimer = setTimeout(() => {
     headerTimedOut = true;
     controller.abort();
@@ -304,26 +272,23 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (!entry) {
         const plFetch = await fetchWithValidatedRedirects(
           url,
-          {
-            headers: { "User-Agent": PROXY_UA },
-            signal: controller.signal,
-          },
+          { headers: { "User-Agent": PROXY_UA } },
           policy,
+          {
+            outerSignal: controller.signal,
+            attemptTimeoutMs: initialAttemptTimeoutMs,
+          },
         );
         if (!plFetch.ok) {
           clearTimeout(headerTimer);
           cleanupListeners();
-          return plFetch.response;
+          return toFailedResponse(plFetch, "hls playlist 502");
         }
         const plRes = plFetch.response;
-        if (plRes.status === 403 || plRes.status === 410 || plRes.status === 404) {
+        if (plRes.status === 403 || plRes.status === 410 || plRes.status === 404 || plRes.status >= 500) {
           clearTimeout(headerTimer);
           cleanupListeners();
-          const evicted = cacheTag ? invalidateStreamByTag(cacheTag) : false;
-          console.warn(
-            `[api/proxy] origin ${plRes.status} for ${host}${path} — ` +
-              (evicted ? `evicted stale cache entry "${cacheTag}"` : "no cache entry to evict"),
-          );
+          evictCacheTag(`origin ${plRes.status}`);
           return new Response(null, { status: plRes.status });
         }
         if (!plRes.ok) {
@@ -343,12 +308,8 @@ export async function GET(request: NextRequest): Promise<Response> {
         if (segments.length === 0) {
           clearTimeout(headerTimer);
           cleanupListeners();
-          const apiErr: ApiError = {
-            ok: false,
-            code: "PROXY_FAILED",
-            message: "Stream proxy failed",
-          };
-          return NextResponse.json(apiErr, { status: 502 });
+          evictCacheTag("empty hls playlist");
+          return proxyFailed();
         }
         entry = {
           segments,
@@ -367,37 +328,32 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
       const firstSegFetch = await fetchWithValidatedRedirects(
         firstSegUrl,
-        {
-          headers: { "User-Agent": PROXY_UA },
-          signal: controller.signal,
-        },
+        { headers: { "User-Agent": PROXY_UA } },
         policy,
+        {
+          outerSignal: controller.signal,
+          attemptTimeoutMs: initialAttemptTimeoutMs,
+        },
       );
       clearTimeout(headerTimer);
       if (!firstSegFetch.ok) {
         cleanupListeners();
-        return firstSegFetch.response;
+        playlistCache.delete(cacheKey);
+        return toFailedResponse(firstSegFetch, "first hls segment 502");
       }
       const firstSegRes = firstSegFetch.response;
 
       if (firstSegRes.status === 403 || firstSegRes.status === 410 || firstSegRes.status === 404) {
         cleanupListeners();
         playlistCache.delete(cacheKey);
-        const evicted = cacheTag ? invalidateStreamByTag(cacheTag) : false;
-        console.warn(
-          `[api/proxy] hls segment ${firstSegRes.status} for ${host}${path} — ` +
-            (evicted ? `evicted stale cache entry "${cacheTag}"` : "no cache entry to evict"),
-        );
+        evictCacheTag(`hls segment ${firstSegRes.status}`);
         return new Response(null, { status: firstSegRes.status });
       }
       if (!firstSegRes.ok) {
         cleanupListeners();
-        const apiErr: ApiError = {
-          ok: false,
-          code: "PROXY_FAILED",
-          message: "Stream proxy failed",
-        };
-        return NextResponse.json(apiErr, { status: 502 });
+        playlistCache.delete(cacheKey);
+        evictCacheTag(`hls segment ${firstSegRes.status}`);
+        return proxyFailed();
       }
 
       const firstChunk = stripId3Prefix(new Uint8Array(await firstSegRes.arrayBuffer()));
@@ -414,11 +370,12 @@ export async function GET(request: NextRequest): Promise<Response> {
           if (!nextSegUrl) break;
           const rFetch = await fetchWithValidatedRedirects(
             nextSegUrl,
-            {
-              headers: { "User-Agent": PROXY_UA },
-              signal: controller.signal,
-            },
+            { headers: { "User-Agent": PROXY_UA } },
             policy,
+            {
+              outerSignal: controller.signal,
+              attemptTimeoutMs: DEFAULT_ATTEMPT_TIMEOUT_MS,
+            },
           );
           if (!rFetch.ok || !rFetch.response.ok) break;
           const part = stripId3Prefix(new Uint8Array(await rFetch.response.arrayBuffer()));
@@ -449,56 +406,80 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
 
       // Open-ended / no-Range request (Chrome <audio> playback): stream all
-      // segments cleanly as continuous ADTS AAC audio (`audio/aac`).
+      // segments cleanly as continuous ADTS AAC audio (`audio/aac`) with a
+      // 1-segment lookahead prefetch and per-attempt connect timeout + retries.
       const segments = entry.segments;
       let nextSeg = 1;
       let sentFirst = false;
+
+      const loadHlsSegment = async (
+        idx: number,
+        segSignal: AbortSignal,
+      ): Promise<Uint8Array> => {
+        const segUrl = validateProxyUrl(segments[idx], policy);
+        if (!segUrl) {
+          throw new Error("HLS segment disallowed by proxy policy");
+        }
+        const bodyAbort = new AbortController();
+        const bodyTimeoutMs = Math.max(headerTimeoutMs, HLS_SEGMENT_BODY_TIMEOUT_MS);
+        const combinedSignal = AbortSignal.any([segSignal, bodyAbort.signal]);
+        const bodyTimer = setTimeout(() => {
+          bodyAbort.abort(new DOMException("HLS segment body timeout", "TimeoutError"));
+        }, bodyTimeoutMs);
+
+        try {
+          const segFetch = await fetchWithValidatedRedirects(
+            segUrl,
+            { headers: { "User-Agent": PROXY_UA } },
+            policy,
+            {
+              outerSignal: combinedSignal,
+              attemptTimeoutMs: DEFAULT_ATTEMPT_TIMEOUT_MS,
+            },
+          );
+          if (!segFetch.ok) {
+            throw new Error(`HLS segment failed (${segFetch.status})`);
+          }
+          if (!segFetch.response.ok) {
+            throw new Error(`HLS segment failed with status ${segFetch.response.status}`);
+          }
+          return stripId3Prefix(new Uint8Array(await segFetch.response.arrayBuffer()));
+        } finally {
+          clearTimeout(bodyTimer);
+        }
+      };
+
+      const prefetcher = createHlsSegmentPrefetcher(
+        segments.length,
+        loadHlsSegment,
+        controller.signal,
+      );
 
       const stream = new ReadableStream<Uint8Array>({
         async pull(ctrl) {
           try {
             if (!sentFirst) {
               sentFirst = true;
+              if (nextSeg < segments.length) {
+                prefetcher.prefetch(nextSeg);
+              }
               if (firstChunk.byteLength > 0) {
                 ctrl.enqueue(firstChunk);
                 return;
               }
             }
             while (nextSeg < segments.length) {
-              const segUrl = validateProxyUrl(segments[nextSeg++], policy);
-              if (!segUrl) {
-                throw new Error("HLS segment disallowed by proxy policy");
-              }
-              const segTimer = setTimeout(() => controller.abort(), headerTimeoutMs);
-              let res: Response;
-              try {
-                const segFetch = await fetchWithValidatedRedirects(
-                  segUrl,
-                  {
-                    headers: { "User-Agent": PROXY_UA },
-                    signal: controller.signal,
-                  },
-                  policy,
-                );
-                if (!segFetch.ok) {
-                  throw new Error("HLS segment redirect blocked");
-                }
-                res = segFetch.response;
-              } finally {
-                clearTimeout(segTimer);
-              }
-              if (!res.ok) {
-                throw new Error(`HLS segment failed with status ${res.status}`);
-              }
-              const bytes = stripId3Prefix(new Uint8Array(await res.arrayBuffer()));
+              const bytes = await prefetcher.pullSegment(nextSeg++);
               if (bytes.byteLength > 0) {
                 ctrl.enqueue(bytes);
                 return;
               }
             }
+            prefetcher.cancel();
             cleanupListeners();
             ctrl.close();
           } catch (err) {
+            prefetcher.cancel();
             cleanupListeners();
             if (clientAborted) {
               try {
@@ -507,12 +488,15 @@ export async function GET(request: NextRequest): Promise<Response> {
                 // stream already closed
               }
             } else {
+              playlistCache.delete(cacheKey);
+              evictCacheTag("hls mid-stream error");
               ctrl.error(err);
             }
           }
         },
         cancel() {
           clientAborted = true;
+          prefetcher.cancel();
           cleanupListeners();
           controller.abort();
         },
@@ -537,16 +521,19 @@ export async function GET(request: NextRequest): Promise<Response> {
           ...(firstUpstreamRange ? { Range: firstUpstreamRange } : {}),
           "User-Agent": PROXY_UA,
         },
-        signal: controller.signal,
       },
       policy,
+      {
+        outerSignal: controller.signal,
+        attemptTimeoutMs: initialAttemptTimeoutMs,
+      },
     );
     // Headers arrived — disarm the header timeout so the body can stream for
     // the full duration of the track without being cut at 20s.
     clearTimeout(headerTimer);
     if (!originFetch.ok) {
       cleanupListeners();
-      return originFetch.response;
+      return toFailedResponse(originFetch, "upstream 502");
     }
     const origin = originFetch.response;
     const effectiveOriginUrl = originFetch.finalUrl;
@@ -555,12 +542,8 @@ export async function GET(request: NextRequest): Promise<Response> {
     // than piping an empty stream to a confused player.
     if (!origin.body) {
       cleanupListeners();
-      const err: ApiError = {
-        ok: false,
-        code: "PROXY_FAILED",
-        message: "Stream proxy failed",
-      };
-      return NextResponse.json(err, { status: 502 });
+      evictCacheTag("empty origin body");
+      return proxyFailed();
     }
 
     // Dead-URL eviction (ROOT CAUSE FIX): googlevideo invalidates an extracted
@@ -571,12 +554,8 @@ export async function GET(request: NextRequest): Promise<Response> {
     // a live URL instead of being handed the same corpse for the rest of the TTL.
     // Note we still forward the origin's status below; this only ensures the
     // failure cannot repeat.
-    if (origin.status === 403 || origin.status === 410 || origin.status === 404) {
-      const evicted = cacheTag ? invalidateStreamByTag(cacheTag) : false;
-      console.warn(
-        `[api/proxy] origin ${origin.status} for ${host}${path} — ` +
-          (evicted ? `evicted stale cache entry "${cacheTag}"` : "no cache entry to evict"),
-      );
+    if (origin.status === 403 || origin.status === 410 || origin.status === 404 || origin.status >= 500) {
+      evictCacheTag(`origin ${origin.status}`);
     }
 
     const firstRangeMeta = parseContentRange(origin.headers.get("content-range"));
@@ -626,27 +605,24 @@ export async function GET(request: NextRequest): Promise<Response> {
               }
 
               const chunkEnd = Math.min(finalEnd, nextOffset + GOOG_CHUNK_BYTES - 1);
-              const chunkTimer = setTimeout(() => controller.abort(), headerTimeoutMs);
-              let nextRes: Response;
-              try {
-                const chunkFetch = await fetchWithValidatedRedirects(
-                  effectiveOriginUrl,
-                  {
-                    headers: {
-                      Range: `bytes=${nextOffset}-${chunkEnd}`,
-                      "User-Agent": PROXY_UA,
-                    },
-                    signal: controller.signal,
+              const chunkFetch = await fetchWithValidatedRedirects(
+                effectiveOriginUrl,
+                {
+                  headers: {
+                    Range: `bytes=${nextOffset}-${chunkEnd}`,
+                    "User-Agent": PROXY_UA,
                   },
-                  policy,
-                );
-                if (!chunkFetch.ok) {
-                  throw new Error("Chunk redirect rejected or failed");
-                }
-                nextRes = chunkFetch.response;
-              } finally {
-                clearTimeout(chunkTimer);
+                },
+                policy,
+                {
+                  outerSignal: controller.signal,
+                  attemptTimeoutMs: DEFAULT_ATTEMPT_TIMEOUT_MS,
+                },
+              );
+              if (!chunkFetch.ok) {
+                throw new Error(`Chunk redirect rejected or failed (${chunkFetch.status})`);
               }
+              const nextRes = chunkFetch.response;
 
               if (!nextRes.ok || !nextRes.body) {
                 throw new Error(`Chunk fetch failed with status ${nextRes.status}`);
@@ -664,6 +640,7 @@ export async function GET(request: NextRequest): Promise<Response> {
                 // stream already closed
               }
             } else {
+              evictCacheTag("chunked stream error");
               ctrl.error(err);
             }
           }
@@ -739,6 +716,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return new Response(null, { status: 499 });
     }
     if (headerTimedOut) {
+      evictCacheTag("timeout 504");
       const apiErr: ApiError = {
         ok: false,
         code: "PROXY_TIMEOUT",
@@ -746,13 +724,9 @@ export async function GET(request: NextRequest): Promise<Response> {
       };
       return NextResponse.json(apiErr, { status: 504 });
     }
+    evictCacheTag("proxy failed 502");
     console.error(`[api/proxy] failed for ${host}${path}`, err);
-    const apiErr: ApiError = {
-      ok: false,
-      code: "PROXY_FAILED",
-      message: "Stream proxy failed",
-    };
-    return NextResponse.json(apiErr, { status: 502 });
+    return proxyFailed();
   }
 }
 
