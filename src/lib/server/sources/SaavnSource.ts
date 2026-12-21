@@ -21,7 +21,7 @@ import * as crypto from "node:crypto";
 import { healthCache, TTLCache } from "@/lib/server/cache";
 import { buildProxyUrl, fetchJson } from "@/lib/server/http";
 import { pickBestScoredCandidate } from "@/lib/server/match";
-import { cleanTrackQuery } from "@/lib/server/text";
+import { cleanTrackQuery, parseTrackQuery } from "@/lib/server/text";
 import type { Track, SearchOpts, StreamResult } from "@/lib/types";
 import type { MusicSource, ServiceError } from "@/lib/server/sources/types";
 
@@ -409,8 +409,19 @@ export class SaavnSource implements MusicSource {
       return this.resolveById(cachedId, quality);
     }
 
+    const parsed = parseTrackQuery({
+      title: track.title ?? "",
+      artist: track.artist ?? "",
+    });
     const results = await this.searchSongs(query, DEFAULT_LIMIT);
-    const chosen = pickBestMatch(results, track);
+    let chosen = pickBestMatch(results, track);
+
+    // One clean fallback query ONLY for benign YouTube wrappers (never substitute
+    // a studio original when the user clicked a Cover/Slowed/Reverb/Live/Remix).
+    if (!chosen?.id && parsed.fallbackQuery && !parsed.hasVersionQualifier) {
+      const fallbackResults = await this.searchSongs(parsed.fallbackQuery, DEFAULT_LIMIT);
+      chosen = pickBestMatch(fallbackResults, track);
+    }
 
     if (!chosen?.id) {
       throw saavnError("STREAM_UNAVAILABLE", `No Saavn match for "${query}"`);

@@ -7,7 +7,7 @@
  * remix, live version, cover, or a completely different song with a similar
  * title. This module scores and gates candidates deterministically with zero I/O.
  */
-import { cleanArtist, cleanTitle } from "@/lib/server/text";
+import { cleanArtist, cleanTitle, parseTrackQuery, splitArtists } from "@/lib/server/text";
 
 /**
  * Minimum title token similarity [0..1] required to accept a candidate.
@@ -217,10 +217,11 @@ export function scoreCandidate(
 ): MatchDecision {
   const reasons: string[] = [];
 
+  const parsedTrack = parseTrackQuery(track);
   const trackArtistNorm = normalizeMatchArtist(track.artist);
   const candArtistNorm = normalizeMatchArtist(candidate.artist);
 
-  let trackTitleNorm = normalizeMatchTitle(track.title);
+  let trackTitleNorm = normalizeMatchTitle(parsedTrack.coreTitle || track.title);
   let candTitleNorm = normalizeMatchTitle(candidate.title);
   trackTitleNorm = stripArtistFromTitle(trackTitleNorm, candArtistNorm || trackArtistNorm);
   candTitleNorm = stripArtistFromTitle(candTitleNorm, trackArtistNorm || candArtistNorm);
@@ -266,7 +267,34 @@ export function scoreCandidate(
       rawTitleNorm && candArtistNorm && rawTitleNorm.includes(candArtistNorm)
         ? 0.8
         : 0;
-    artistScore = Math.max(tokenSim, spacelessMatch, artistInTitle);
+
+    // Multi-artist collaboration overlap: split on x, ×, &, ,, /, feat., ft.
+    // so collaborating tracks match when any credited artist matches cleanly.
+    const trackArtists = splitArtists(parsedTrack.artists.join(", ") || track.artist)
+      .map(normalizeMatchArtist)
+      .filter(isMeaningfulArtist);
+    const candArtists = splitArtists(candidate.artist)
+      .map(normalizeMatchArtist)
+      .filter(isMeaningfulArtist);
+    let collabScore = 0;
+    if (trackArtists.length > 0 && candArtists.length > 0) {
+      for (const ta of trackArtists) {
+        const taCompact = ta.replace(/\s+/g, "");
+        for (const ca of candArtists) {
+          const caCompact = ca.replace(/\s+/g, "");
+          if (ta === ca || (taCompact.length >= 3 && taCompact === caCompact)) {
+            collabScore = Math.max(collabScore, 0.85);
+          } else {
+            const sim = tokenSimilarity(ta, ca);
+            if (sim >= MIN_ARTIST_SIMILARITY) {
+              collabScore = Math.max(collabScore, sim * 0.9);
+            }
+          }
+        }
+      }
+    }
+
+    artistScore = Math.max(tokenSim, spacelessMatch, artistInTitle, collabScore);
     if (artistScore < MIN_ARTIST_SIMILARITY) {
       reasons.push("artist");
     }

@@ -73,8 +73,18 @@ export function parseAuthority(
   return port !== undefined ? { host, port } : { host };
 }
 
+function normalizeVercelHost(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  let s = raw.trim();
+  if (!s) return undefined;
+  s = s.replace(/^https?:\/\//i, "");
+  const slashIdx = s.search(/[/?#]/);
+  if (slashIdx !== -1) s = s.slice(0, slashIdx);
+  return s.trim() || undefined;
+}
+
 /** Builds guard configuration from `SONIC_ALLOWED_HOSTS` (comma-separated),
- *  plus Vercel's system hostnames automatically when `VERCEL === "1"`. */
+ *  plus Vercel's system hostnames automatically when running on Vercel. */
 export function loadApiGuardConfig(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ApiGuardConfig {
@@ -94,10 +104,13 @@ export function loadApiGuardConfig(
     addEntry(part, true);
   }
 
-  if (env.VERCEL === "1") {
-    addEntry(env.VERCEL_PROJECT_PRODUCTION_URL);
-    addEntry(env.VERCEL_URL);
-    addEntry(env.VERCEL_BRANCH_URL);
+  const isVercel = Boolean(
+    env.VERCEL && env.VERCEL.trim() !== "" && env.VERCEL.trim() !== "0" && env.VERCEL.trim().toLowerCase() !== "false",
+  );
+  if (isVercel) {
+    addEntry(normalizeVercelHost(env.VERCEL_PROJECT_PRODUCTION_URL));
+    addEntry(normalizeVercelHost(env.VERCEL_URL));
+    addEntry(normalizeVercelHost(env.VERCEL_BRANCH_URL));
   }
 
   return { allowedHosts };

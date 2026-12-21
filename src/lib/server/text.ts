@@ -1,67 +1,198 @@
 /**
- * Shared title/artist cleaning helpers used by the streaming-fallback chain.
+ * Shared title/artist cleaning helpers used by the streaming-fallback chain
+ * and lyrics lookup.
  *
- * WHY this module exists: source-native titles from YouTube carry clutter that
- * breaks matching against Saavn and iTunes — e.g. "Song Name (Official Video)",
- * "Song Name ft. Other Artist". Both downstream lookup backends search on a
- * `<title> <artist>` query string, so stripping these marketing suffixes and
- * featuring-partner suffixes up front is what lets a fallback source actually
- * find the same recording. Keeping the cleaning in one const-source module
- * (shared by SaavnSource.resolveStreamFor and the /api/stream route) guarantees
- * every fallback search uses the identical normalization.
+ * Strips benign YouTube marketing clutter (pipe suffixes, "(Official Lyric Video)",
+ * "Video Song", trailing language tags, quotes) while PRESERVING real version
+ * qualifiers (Live, Acoustic, Strings, Remix, Slowed, Reverb, Instrumental, Cover).
  */
 
-/** Pattern matching the most common YouTube/official-video tag clutter. */
-const TITLE_SUFFIX = /\s*\((official (music )?video|official audio|official.*?video|lyrics|remix|official visualizer)\)\s*$/i;
+/** Pipe-delimited YouTube channel/movie/label suffixes (e.g. "| Dhanush | Sai Pallavi"). */
+const PIPE_TAIL_RE = /\s+\|.*$/;
 
-/** Audio "(Official Audio)", Apple/Spotify "[Live]" variants. */
-const TITLE_SUFFIX_BRACKET = /\s*\[(live|official audio|official music video|official video)\]+\s*$/i;
+/** Benign parenthesized/bracketed YouTube wrapper tags (never strips Remix/Live/Acoustic/etc.). */
+const WRAPPER_TAG_RE =
+  /\s*[\(\[](?:\s*(?:official\s*(?:music\s*|lyric(?:s)?\s*)?(?:video|audio|visualizer|mv)|lyric(?:s)?\s*video|music\s*video|lyrics?|visualizer|audio|video\s*song|full\s*(?:video\s*)?song|hd|4k|uhd|hq|mv|m\/v|explicit|clean(?:\s*version)?|color\s*coded)\s*)[\)\]]\s*/gi;
+
+/** Trailing bare YouTube wrapper phrases (e.g. "Video Song", "Full Video Song", "Official Video"). */
+const BARE_WRAPPER_TAIL_RE =
+  /\s+(?:official\s+(?:music\s+|lyric(?:s)?\s+)?(?:video|audio|visualizer)|full\s+(?:video\s+|audio\s+)?song|video\s+song|lyric(?:s)?\s+video|music\s+video|audio\s+song)\s*$/i;
+
+/** Trailing language tags in parens (e.g. "(Tamil)", "(Hindi)", "(Telugu)"). */
+const TRAILING_LANG_TAG_RE =
+  /\s*\(\s*(?:tamil|hindi|telugu|malayalam|kannada|punjabi|bengali|marathi|english|spanish|korean|japanese|french|german|arabic)\s*\)\s*$/i;
+
+/** Version qualifiers that fundamentally distinguish a non-studio/derivative recording. */
+const NON_ORIGINAL_VERSION_RE =
+  /\b(?:cover|slowed|reverb|slowverb|edit\s+audio|nightcore|sped\s+up|karaoke|instrumental|remix|live|acoustic|strings)\b/i;
+
+/** Multi-artist delimiter pattern for splitting collaboration strings. */
+const ARTIST_SPLIT_RE = /\s*(?:,|&|\/|\bx\b|\b×\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b)\s*/i;
+
+/** Surrounding straight or curly quotes around a core title (e.g. `'Ethereal'`). */
+function stripSurroundingQuotes(s: string): string {
+  const trimmed = s.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if (
+      (first === "'" && last === "'") ||
+      (first === '"' && last === '"') ||
+      (first === "‘" && last === "’") ||
+      (first === "“" && last === "”")
+    ) {
+      return trimmed.slice(1, -1).trim();
+    }
+  }
+  return trimmed;
+}
 
 /**
- * Strips trailing tag clutter from a song title.
- *
- * WHY broad but conservative: we only remove *trailing* parenthesized/bracketed
- * tags, never text inside the real title, so an untagged title passes through
- * untouched. Matching is case-insensitive so "(OFFICIAL VIDEO)" and
- * "(official video)" are handled identically.
+ * Splits a collaboration string into individual trimmed artist names.
+ * E.g. `"TXMY x Freya Ridings"` -> `["TXMY", "Freya Ridings"]`.
+ */
+export function splitArtists(raw: string): string[] {
+  const s = (raw ?? "").trim();
+  if (!s) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of s.split(ARTIST_SPLIT_RE)) {
+    const cleaned = part.trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+/** True if the raw title contains a real version qualifier (not just YouTube wrapper noise). */
+export function hasVersionQualifier(rawTitle: string): boolean {
+  return NON_ORIGINAL_VERSION_RE.test(rawTitle ?? "");
+}
+
+/**
+ * Strips benign YouTube tag clutter from a song title while preserving real
+ * version qualifiers such as `(Remix)`, `(Live)`, `(Acoustic)`, `(Cover)`.
  */
 export function cleanTitle(title: string): string {
-  let t = title.trim();
-  t = t.replace(TITLE_SUFFIX, "").trim();
-  t = t.replace(TITLE_SUFFIX_BRACKET, "").trim();
-  return t;
+  let t = (title ?? "").trim();
+  t = t.replace(PIPE_TAIL_RE, "").trim();
+  for (let i = 0; i < 4; i++) {
+    const next = t
+      .replace(WRAPPER_TAG_RE, " ")
+      .replace(BARE_WRAPPER_TAIL_RE, "")
+      .replace(TRAILING_LANG_TAG_RE, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (next === t) break;
+    t = next;
+  }
+  return stripSurroundingQuotes(t);
 }
 
 /** Pattern for a featuring-artist clause and its leading separator. */
-const FEAT_PATTERN =
-  /\s(ft\.?|feat\.?\s*|featuring)\s+.+$/i;
+const FEAT_PATTERN = /\s+(?:ft\.?|feat\.?|featuring)\s+.+$/i;
 
 /**
  * Strips a " ft. X" / " feat. X" clause from an artist string.
- *
- * WHY: search match quality benefits from the primary artist only — the
- * featured partner is often spelled differently across catalogues and hurts the
- * match. We cut from the first featuring marker to the end, leaving the main
- * artist as the query.
  */
 export function cleanArtist(artist: string): string {
-  return artist.trim().replace(FEAT_PATTERN, "").trim();
+  return (artist ?? "").trim().replace(FEAT_PATTERN, "").trim();
+}
+
+export interface ParsedTrackQuery {
+  coreTitle: string;
+  artists: string[];
+  primaryArtist: string;
+  query: string;
+  fallbackQuery: string | null;
+  hasVersionQualifier: boolean;
+}
+
+/**
+ * Parses a noisy YouTube title + artist pair into structured lookup fields.
+ * Handles embedded `Artist - 'Title' (Official Lyric Video)` patterns, strips
+ * benign YouTube wrappers, preserves real version qualifiers, and produces a
+ * clean fallback query only when safe (no derivative version qualifier).
+ */
+export function parseTrackQuery(track: {
+  title: string;
+  artist: string;
+}): ParsedTrackQuery {
+  const rawTitle = track.title ?? "";
+  const rawArtist = track.artist ?? "";
+  const versionQualified = hasVersionQualifier(rawTitle);
+
+  let title = cleanTitle(rawTitle);
+  const artistFromField = cleanArtist(rawArtist);
+  let artists = splitArtists(artistFromField);
+
+  // Detect embedded "Artist - Title" pattern inside the cleaned title.
+  const dashMatch = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (dashMatch) {
+    const left = stripSurroundingQuotes(dashMatch[1].trim());
+    const right = stripSurroundingQuotes(dashMatch[2].trim());
+    if (left && right) {
+      const leftArtists = splitArtists(left);
+      const rightArtists = splitArtists(right);
+      const fieldArtistsLower = new Set(artists.map((a) => a.toLowerCase()));
+      const leftMatchesField = leftArtists.some((a) =>
+        fieldArtistsLower.has(a.toLowerCase()),
+      );
+      const rightMatchesField = rightArtists.some((a) =>
+        fieldArtistsLower.has(a.toLowerCase()),
+      );
+
+      if (leftMatchesField && !rightMatchesField) {
+        title = right;
+        artists = splitArtists(`${left}, ${artistFromField}`);
+      } else if (rightMatchesField && !leftMatchesField) {
+        title = left;
+        artists = splitArtists(`${right}, ${artistFromField}`);
+      } else if (!artistFromField || leftArtists.length > 1) {
+        title = right;
+        artists = splitArtists(`${left}, ${artistFromField}`);
+      }
+    }
+  }
+
+  title = stripSurroundingQuotes(title);
+  const primaryArtist = artists[0] ?? artistFromField;
+  const queryArtist = artists.length > 0 ? artists[0] : artistFromField;
+  const query = `${title} ${queryArtist}`.trim();
+
+  // Only offer a simplified fallback query when the raw title does not carry
+  // a derivative/version qualifier (Cover, Slowed, Reverb, Live, Remix, etc.).
+  const rawFallbackArtist =
+    artistFromField && artistFromField.toLowerCase() !== queryArtist.toLowerCase()
+      ? artistFromField
+      : artists[1] ?? "";
+  const candidateFallback = rawFallbackArtist
+    ? `${title} ${rawFallbackArtist}`.trim()
+    : title.trim();
+  const fallbackQuery =
+    !versionQualified && candidateFallback && candidateFallback.toLowerCase() !== query.toLowerCase()
+      ? candidateFallback
+      : null;
+
+  return {
+    coreTitle: title,
+    artists,
+    primaryArtist,
+    query,
+    fallbackQuery,
+    hasVersionQualifier: versionQualified,
+  };
 }
 
 /**
  * Builds the canonical `<title> <artist>` search query for a track, cleaned.
- *
- * WHY: Saavn search and iTunes search both key off a single query string. This
- * returns a normalized, deduplicated-looking query so that (a) different
- * sources search identically, and (b) the Saavn resolve cache (keyed on this
- * string) stays stable across calls carrying slightly messy titles.
  */
 export function cleanTrackQuery(track: {
   title: string;
   artist: string;
 }): string {
-  const t = cleanTitle(track.title);
-  const a = cleanArtist(track.artist);
-  const query = `${t} ${a}`.trim();
-  return query || "";
+  return parseTrackQuery(track).query;
 }

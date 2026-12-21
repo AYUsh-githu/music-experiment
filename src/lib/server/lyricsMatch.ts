@@ -135,8 +135,8 @@ export function buildLyricsQuery(
   // Handle "Artist - Title" or "Title - Artist" separators cleanly.
   const dashMatch = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
   if (dashMatch) {
-    const left = dashMatch[1].trim();
-    const right = dashMatch[2].trim();
+    const left = dashMatch[1].trim().replace(/^['"‘“]+|['"’”]+$/g, "").trim();
+    const right = dashMatch[2].trim().replace(/^['"‘“]+|['"’”]+$/g, "").trim();
     if (left && right) {
       if (artistsShareIdentity(left, artist)) {
         title = right;
@@ -157,6 +157,7 @@ export function buildLyricsQuery(
       }
     }
   }
+  title = title.replace(/^['"‘“]+|['"’”]+$/g, "").trim();
 
   const duration =
     typeof rawDuration === "number" &&

@@ -61,8 +61,8 @@ describe("lyricsUpstream status classifier & aggregation", () => {
     });
     assert.equal(resMiss.kind, "miss");
     assert.equal(miss4xxCount, 2);
-    assert.ok(logs.some((l) => l.includes("step=get+duration status=400 outcome=miss")));
-    assert.ok(logs.some((l) => l.includes("step=get status=404 outcome=miss")));
+    // Expected 400/404 lookup misses are suppressed from warn logs by default.
+    assert.equal(logs.length, 0);
     assert.equal(
       logs.some((l) => l.includes("Synthetic Song") || l.includes("Fixture Artist")),
       false
@@ -94,13 +94,37 @@ describe("lyricsUpstream status classifier & aggregation", () => {
     assert.equal(aggErrAndMiss.kind, "error");
   });
 
-  it("throttles duplicate (step, status) log lines past 5 per minute and summarizes count", () => {
+  it("throttles duplicate (step, status) error log lines past 5 per minute and suppresses miss logs unless debugEnabled", () => {
     const store = new Map();
     const lines: string[] = [];
+    const debugLines: string[] = [];
     let t = 1_000_000;
 
+    // 404 misses are silent from warn and only go to debug when enabled.
+    logLrcLibOutcome("get+duration", 404, "miss", {
+      store,
+      now: t,
+      warn: (l) => lines.push(l),
+      debug: (l) => debugLines.push(l),
+      debugEnabled: false,
+    });
+    assert.equal(lines.length, 0);
+    assert.equal(debugLines.length, 0);
+
+    logLrcLibOutcome("get+duration", 404, "miss", {
+      store,
+      now: t,
+      warn: (l) => lines.push(l),
+      debug: (l) => debugLines.push(l),
+      debugEnabled: true,
+    });
+    assert.equal(lines.length, 0);
+    assert.equal(debugLines.length, 1);
+    assert.match(debugLines[0], /step=get\+duration status=404 outcome=miss/);
+
+    // Real upstream errors still warn and throttle past 5 per minute.
     for (let i = 0; i < 8; i += 1) {
-      logLrcLibOutcome("get+duration", 400, "miss", {
+      logLrcLibOutcome("get+duration", 500, "error", {
         store,
         now: t + i * 1000,
         warn: (l) => lines.push(l),
@@ -112,13 +136,13 @@ describe("lyricsUpstream status classifier & aggregation", () => {
 
     // Window rolls over after 60s -> emits suppressed summary + new line
     t += 61_000;
-    logLrcLibOutcome("get+duration", 400, "miss", {
+    logLrcLibOutcome("get+duration", 500, "error", {
       store,
       now: t,
       warn: (l) => lines.push(l),
     });
     assert.match(lines[6], /suppressed=2/);
-    assert.match(lines[7], /step=get\+duration status=400 outcome=miss/);
+    assert.match(lines[7], /step=get\+duration status=500 outcome=error/);
   });
 
   it("skips upstream entirely when duration > LYRICS_MAX_TRACK_SEC (1500s) and calls upstream at 1499s", async () => {

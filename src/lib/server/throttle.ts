@@ -19,6 +19,7 @@
  * preserves the already-valid track. Never a hard throw that breaks failover.
  */
 import { TTLCache } from "@/lib/server/cache";
+import { shareInflight } from "@/lib/server/inflight";
 import type { ServiceError } from "@/lib/server/sources/types";
 
 /** Max concurrent in-flight iTunes requests — keeps us under Akamai's blast radius. */
@@ -31,8 +32,8 @@ const CONCURRENCY = 2;
 const TTL_MS = 60 * 60 * 1000;
 /** Upper bound on how long we'll wait out a Retry-After — never stall a slow path. */
 const MAX_RETRY_WAIT_MS = 2_000;
-/** Mirrors fetchJson's default timeout: a hanging iTunes call must not hold a semaphore slot. */
-const TIMEOUT_MS = 10_000;
+/** Serverless-friendly timeout: a hanging iTunes call must not hold a semaphore slot. */
+const TIMEOUT_MS = 6_500;
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -98,25 +99,44 @@ function getThrottleState(): ThrottleState {
  * (NETWORK_FAILURE) so the caller's existing error handling owns the fallout —
  * enrichment swallows it, resolvePreviewFor surfaces it as before.
  */
+function formatItunesDiagnostic(details: {
+  status?: number;
+  code?: string;
+  name?: string;
+  message: string;
+  ms: number;
+}): string {
+  const parts: string[] = [];
+  if (details.status !== undefined) parts.push(`status=${details.status}`);
+  if (details.code) parts.push(`code=${details.code}`);
+  if (details.name) parts.push(`name=${details.name}`);
+  const msg = details.message.replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+  if (msg) parts.push(`msg="${msg}"`);
+  parts.push(`ms=${details.ms}`);
+  return parts.join(" ");
+}
+
 export async function itunesFetchJson<T = unknown>(url: string): Promise<T> {
   const { slot, cache } = getThrottleState();
   // Cache hit → no semaphore wait, no outgoing request at all.
   const cached = cache.get(url);
   if (cached !== undefined) return cached as T;
 
-  await slot.acquire();
-  try {
-    // Now that we hold a slot, re-check the cache: a queued duplicate request may
-    // have completed and populated it while we waited — avoid a duplicate fetch.
-    const recheck = cache.get(url);
-    if (recheck !== undefined) return recheck as T;
+  return shareInflight("itunes", url, async () => {
+    await slot.acquire();
+    try {
+      // Now that we hold a slot, re-check the cache: a queued duplicate request may
+      // have completed and populated it while we waited — avoid a duplicate fetch.
+      const recheck = cache.get(url);
+      if (recheck !== undefined) return recheck as T;
 
-    const data = await fetchWithRetry(url);
-    cache.set(url, data);
-    return data as T;
-  } finally {
-    slot.release();
-  }
+      const data = await fetchWithRetry(url);
+      cache.set(url, data);
+      return data as T;
+    } finally {
+      slot.release();
+    }
+  });
 }
 
 /**
@@ -124,12 +144,12 @@ export async function itunesFetchJson<T = unknown>(url: string): Promise<T> {
  *
  * Attempt 0: on HTTP 429, honor Retry-After (bounded) then retry once.
  * Attempt 1 (or any non-429 non-ok status): fail soft via a normal ServiceError,
- * identical to how http.ts's fetchJson would surface it — so the source treats a
- * rate-limit like any other iTunes outage rather than a new hard failure.
+ * logging structured diagnostics (`status`, `code`, `name`, `msg`, `ms`).
  */
 async function fetchWithRetry(url: string): Promise<unknown> {
   for (let attempt = 0; attempt <= 1; attempt++) {
-    const res = await rawFetch(url);
+    const t0 = Date.now();
+    const res = await rawFetch(url, t0);
 
     // Only the FIRST attempt gets a 429 retry; a second 429 falls through to the
     // generic non-ok path below and fails soft (bounded by the max-1 retry rule).
@@ -139,32 +159,65 @@ async function fetchWithRetry(url: string): Promise<unknown> {
     }
 
     if (!res.ok) {
-      throw makeServiceError(`HTTP ${res.status} ${res.statusText} for ${url}`);
+      const diag = formatItunesDiagnostic({
+        status: res.status,
+        code: res.status === 429 ? "RATE_LIMITED" : `HTTP_${res.status}`,
+        message: res.statusText || "upstream non-ok response",
+        ms: Date.now() - t0,
+      });
+      console.warn(`[itunes] fetch failed ${diag}`);
+      throw makeServiceError(`iTunes HTTP ${res.status} (${diag})`);
     }
 
     // JSON.parse can throw on a non-JSON body; surface that as a typed error too.
     try {
       return await res.json();
     } catch (err) {
-      throw makeServiceError(err instanceof Error ? err.message : "Invalid JSON from iTunes");
+      const e = err instanceof Error ? err : new Error("Invalid JSON from iTunes");
+      const diag = formatItunesDiagnostic({
+        status: res.status,
+        code: "INVALID_JSON",
+        name: e.name,
+        message: e.message,
+        ms: Date.now() - t0,
+      });
+      console.warn(`[itunes] parse failed ${diag}`);
+      throw makeServiceError(`iTunes JSON parse error (${diag})`);
     }
   }
-  // Defensive tail: loop above only reaches here if both attempts 429'd, which
-  // the `continue` structure prevents; kept for exhaustiveness.
-  throw makeServiceError(`HTTP 429 for ${url}`);
+  throw makeServiceError("iTunes HTTP 429 rate limited");
 }
 
 /**
- * Performs the raw fetch with fetchJson's timeout semantics: abort after
- * TIMEOUT_MS and translate network-level failures into a typed ServiceError.
+ * Performs the raw fetch with timeout semantics: abort after TIMEOUT_MS and
+ * translate network/timeout/abort failures into a typed ServiceError with
+ * structured diagnostic logging.
  */
-async function rawFetch(url: string): Promise<Response> {
+async function rawFetch(url: string, startMs: number): Promise<Response> {
   try {
     return await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (err) {
-    throw makeServiceError(
-      err instanceof Error ? err.message : "iTunes unreachable",
-    );
+    const e = err as { name?: unknown; code?: unknown; message?: unknown; cause?: { code?: unknown } };
+    const name = typeof e?.name === "string" ? e.name : "Error";
+    const code =
+      typeof e?.code === "string"
+        ? e.code
+        : typeof e?.cause?.code === "string"
+          ? e.cause.code
+          : name === "TimeoutError"
+            ? "TIMEOUT"
+            : name === "AbortError"
+              ? "ABORTED"
+              : "FETCH_ERROR";
+    const message = typeof e?.message === "string" ? e.message : "iTunes unreachable";
+    const diag = formatItunesDiagnostic({
+      code,
+      name,
+      message,
+      ms: Date.now() - startMs,
+    });
+    console.warn(`[itunes] network failed ${diag}`);
+    throw makeServiceError(`iTunes ${code} (${diag})`);
   }
 }
 

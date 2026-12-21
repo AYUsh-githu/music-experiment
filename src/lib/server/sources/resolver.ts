@@ -25,7 +25,7 @@ import type { StreamAttempt, StreamSourceId, Track } from "@/lib/types";
 import type { ServiceError } from "@/lib/server/sources/types";
 
 /** Ordered failover strategy for resolving YouTube-backed audio streams. */
-export type StreamStrategy = "ytdlp-first" | "youtube-first" | "hedged";
+export type StreamStrategy = "ytdlp-first" | "youtube-first" | "hedged" | "saavn-first";
 
 /**
  * Default strategy chosen from Task 4 benchmark (`scripts/bench-sources.ts`, 15 tracks):
@@ -33,13 +33,66 @@ export type StreamStrategy = "ytdlp-first" | "youtube-first" | "hedged";
  *   - ytdlp:   6/15  (40.0% < 80% threshold -> fallback-only), median 12013ms, p90 13209ms
  * By the decision rule, youtubei.js is primary with yt-dlp behind it (`youtube-first`).
  * When `STREAM_STRATEGY=hedged`, hedging fires at max(800ms, 1.2 * 450ms) = 800ms.
+ * When `STREAM_STRATEGY=saavn-first` (recommended on serverless/Vercel), JioSaavn
+ * is tried first to avoid blocked datacenter YouTube latency.
  */
 const DEFAULT_STREAM_STRATEGY: StreamStrategy = "youtube-first";
 const HEDGE_DELAY_MS = 800;
 
+export const YT_BREAKER_THRESHOLD = 3;
+export const YT_BREAKER_COOLDOWN_MS = 5 * 60 * 1000;
+const YT_BREAKER_KEY = "__sonic_yt_circuit_breaker_v1__";
+
+interface YoutubeCircuitState {
+  consecutiveFailures: number;
+  openUntilMs: number;
+}
+
+function getYoutubeCircuitState(): YoutubeCircuitState {
+  const g = globalThis as Record<string, unknown>;
+  const existing = g[YT_BREAKER_KEY] as YoutubeCircuitState | undefined;
+  if (existing && typeof existing.consecutiveFailures === "number" && typeof existing.openUntilMs === "number") {
+    return existing;
+  }
+  const fresh: YoutubeCircuitState = { consecutiveFailures: 0, openUntilMs: 0 };
+  g[YT_BREAKER_KEY] = fresh;
+  return fresh;
+}
+
+export function isYoutubeCircuitOpen(nowMs: number = Date.now()): boolean {
+  const state = getYoutubeCircuitState();
+  return state.openUntilMs > nowMs;
+}
+
+export function recordYoutubeResult(ok: boolean, kind?: string, nowMs: number = Date.now()): void {
+  const state = getYoutubeCircuitState();
+  if (ok) {
+    state.consecutiveFailures = 0;
+    state.openUntilMs = 0;
+    return;
+  }
+  if (kind === "STREAM_UNAVAILABLE") {
+    state.consecutiveFailures += 1;
+    if (state.consecutiveFailures >= YT_BREAKER_THRESHOLD) {
+      state.openUntilMs = nowMs + YT_BREAKER_COOLDOWN_MS;
+    }
+  }
+}
+
+export function resetYoutubeCircuitBreaker(): void {
+  const state = getYoutubeCircuitState();
+  state.consecutiveFailures = 0;
+  state.openUntilMs = 0;
+}
+
 export function getStreamStrategy(): StreamStrategy {
   const raw = (process.env.STREAM_STRATEGY ?? "").trim().toLowerCase();
-  if (raw === "ytdlp-first" || raw === "youtube-first" || raw === "hedged") {
+  if (
+    raw === "ytdlp-first" ||
+    raw === "youtube-first" ||
+    raw === "hedged" ||
+    raw === "saavn-first"
+  ) {
     return raw;
   }
   return DEFAULT_STREAM_STRATEGY;
@@ -253,17 +306,29 @@ async function tryYtDlp(
 }
 
 async function tryYoutube(track: Track, quality: "best" | "low"): Promise<EngineAttemptResult> {
+  if (isYoutubeCircuitOpen()) {
+    return {
+      attempt: {
+        source: "youtube",
+        outcome: "skipped",
+        ms: 0,
+        kind: "circuit_open",
+      },
+    };
+  }
   const t0 = Date.now();
   try {
     const yt = await sources.youtube.getStream(track.videoId || "", { quality });
     const ms = Date.now() - t0;
     // Defensive: only trust it if a real URL came back.
     if (yt.url) {
+      recordYoutubeResult(true);
       return {
         resolved: { ...yt, source: "youtube" },
         attempt: { source: "youtube", outcome: "ok", ms },
       };
     }
+    recordYoutubeResult(false, "STREAM_UNAVAILABLE");
     return {
       attempt: {
         source: "youtube",
@@ -276,7 +341,47 @@ async function tryYoutube(track: Track, quality: "best" | "low"): Promise<Engine
   } catch (err) {
     const ms = Date.now() - t0;
     const info = extractFailureInfo(err, "STREAM_UNAVAILABLE");
+    recordYoutubeResult(false, info.kind);
     return { attempt: { source: "youtube", outcome: "fail", ms, ...info } };
+  }
+}
+
+async function trySaavn(track: Track, quality: "best" | "low"): Promise<EngineAttemptResult> {
+  const t0 = Date.now();
+  const available = await sources.saavn.isAvailable();
+  if (!available) {
+    return {
+      attempt: {
+        source: "saavn",
+        outcome: "skipped",
+        ms: Date.now() - t0,
+      },
+    };
+  }
+  try {
+    // resolveStreamFor searches Saavn by the track's cleaned title/artist and
+    // resolves the *Saavn* song id it finds — NOT the YouTube videoId (Bug #4).
+    const sn = await sources.saavn.resolveStreamFor(track, quality);
+    const ms = Date.now() - t0;
+    if (sn.url) {
+      return {
+        resolved: { ...sn, source: "saavn" },
+        attempt: { source: "saavn", outcome: "ok", ms },
+      };
+    }
+    return {
+      attempt: {
+        source: "saavn",
+        outcome: "fail",
+        ms,
+        kind: "STREAM_UNAVAILABLE",
+        detail: "empty stream url",
+      },
+    };
+  } catch (err) {
+    const ms = Date.now() - t0;
+    const info = extractFailureInfo(err, "STREAM_UNAVAILABLE");
+    return { attempt: { source: "saavn", outcome: "fail", ms, ...info } };
   }
 }
 
@@ -451,8 +556,33 @@ async function resolveStreamLeader(
   let resolved: ResolvedStream | undefined;
 
   const strategy = getStreamStrategy();
+  let saavnTried = false;
 
-  if (strategy === "ytdlp-first") {
+  if (strategy === "saavn-first") {
+    saavnTried = true;
+    const saavnRes = await trySaavn(track, quality);
+    attempts.push(saavnRes.attempt);
+    if (saavnRes.resolved) {
+      resolved = saavnRes.resolved;
+    } else {
+      const ytRes = await tryYoutube(track, quality);
+      attempts.push(ytRes.attempt);
+      if (ytRes.resolved) {
+        resolved = ytRes.resolved;
+      } else if (isYtDlpBinaryAvailable()) {
+        const ydRes = await tryYtDlp(track, quality);
+        attempts.push(ydRes.attempt);
+        if (ydRes.resolved) resolved = ydRes.resolved;
+      } else {
+        attempts.push({
+          source: "ytdlp",
+          outcome: "skipped",
+          ms: 0,
+          kind: "binary_missing",
+        });
+      }
+    }
+  } else if (strategy === "ytdlp-first") {
     const first = await tryYtDlp(track, quality);
     attempts.push(first.attempt);
     if (first.resolved) {
@@ -480,39 +610,10 @@ async function resolveStreamLeader(
   // Saavn is a genuine middle fallback, but only attempted when its (cached 60s)
   // health probe says it is reachable — otherwise we'd block on a dead host for
   // every stream and make playback slower for zero benefit.
-  if (!resolved) {
-    const t0 = Date.now();
-    const available = await sources.saavn.isAvailable();
-    if (!available) {
-      attempts.push({
-        source: "saavn",
-        outcome: "skipped",
-        ms: Date.now() - t0,
-      });
-    } else {
-      try {
-        // resolveStreamFor searches Saavn by the track's cleaned title/artist and
-        // resolves the *Saavn* song id it finds — NOT the YouTube videoId (Bug #4).
-        const sn = await sources.saavn.resolveStreamFor(track, quality);
-        const ms = Date.now() - t0;
-        if (sn.url) {
-          resolved = { ...sn, source: "saavn" };
-          attempts.push({ source: "saavn", outcome: "ok", ms });
-        } else {
-          attempts.push({
-            source: "saavn",
-            outcome: "fail",
-            ms,
-            kind: "STREAM_UNAVAILABLE",
-            detail: "empty stream url",
-          });
-        }
-      } catch (err) {
-        const ms = Date.now() - t0;
-        const info = extractFailureInfo(err, "STREAM_UNAVAILABLE");
-        attempts.push({ source: "saavn", outcome: "fail", ms, ...info });
-      }
-    }
+  if (!resolved && !saavnTried) {
+    const saavnRes = await trySaavn(track, quality);
+    attempts.push(saavnRes.attempt);
+    if (saavnRes.resolved) resolved = saavnRes.resolved;
   }
 
   if (!resolved) {

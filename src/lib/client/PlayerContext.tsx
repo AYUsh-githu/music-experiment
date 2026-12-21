@@ -392,19 +392,29 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
    * back to radio when enabled, otherwise dispatches NEXT to stop — the existing
    * default-compatible behavior when radio is off.
    */
-  const forwardOrRadio = useCallback(() => {
+  const forwardOrRadio = useCallback((skipFailed = false) => {
     const s = stateRef.current;
-    const hasPassWrap = s.repeat === "all" && s.queue.length > 0;
+    // When skipping a failed track, treat repeat="one" as "off" so auto-skip
+    // never re-selects or freezes metadata on the unavailable track.
+    const effectiveRepeat: RepeatMode = skipFailed && s.repeat === "one" ? "off" : s.repeat;
+    const hasPassWrap = effectiveRepeat === "all" && s.queue.length > 0;
     const idx = computeForwardIndex(
       s.currentIndex,
       s.queue.length,
-      s.repeat,
+      effectiveRepeat,
       s.shuffle,
       s.shuffleOrder
     );
-    if (idx !== -1 || hasPassWrap) {
-      dispatch({ type: "NEXT", seed: makeSeed() });
-      return;
+    if ((idx !== -1 && (!skipFailed || idx !== s.currentIndex)) || hasPassWrap) {
+      if (skipFailed && s.repeat === "one") {
+        if (idx !== -1 && idx !== s.currentIndex && s.queue[idx]) {
+          dispatch({ type: "PLAY_QUEUE", tracks: s.queue, index: idx, seed: makeSeed() });
+          return;
+        }
+      } else {
+        dispatch({ type: "NEXT", seed: makeSeed() });
+        return;
+      }
     }
     const ended =
       s.currentIndex >= 0 && s.currentIndex < s.queue.length
@@ -412,7 +422,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         : null;
     if (!settingsRef.current.radio || !ended) {
       setProgress(0);
-      dispatch({ type: "NEXT", seed: makeSeed() }); // repeat off + radio off -> stop (existing path)
+      dispatch({ type: "SET_ERROR", message: "Track unavailable — playback stopped" });
       return;
     }
     void radioContinue(ended);
@@ -439,15 +449,16 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         : getProgress();
 
       const attempt = ++trackAttemptRef.current;
-      const hasForward =
-        computeForwardIndex(
-          s.currentIndex,
-          s.queue.length,
-          s.repeat,
-          s.shuffle,
-          s.shuffleOrder
-        ) !== -1;
-      const hasPassWrap = s.repeat === "all" && s.queue.length > 0;
+      const effectiveRepeat: RepeatMode = s.repeat === "one" ? "off" : s.repeat;
+      const forwardIdx = computeForwardIndex(
+        s.currentIndex,
+        s.queue.length,
+        effectiveRepeat,
+        s.shuffle,
+        s.shuffleOrder
+      );
+      const hasForward = forwardIdx !== -1 && forwardIdx !== s.currentIndex;
+      const hasPassWrap = effectiveRepeat === "all" && s.queue.length > 1;
       const hasRadio = Boolean(
         settingsRef.current.radio && s.queue.length > 0 && s.currentIndex >= 0
       );
@@ -487,7 +498,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
           pendingRecoveryTimerRef.current = null;
           const cur = stateRef.current;
           if (cur.loadedTrack !== failedTrack || !cur.playing) return;
-          forwardOrRadio();
+          forwardOrRadio(true);
         }, 200);
         return;
       }
@@ -616,6 +627,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     // the STALE currently-bound src during the load gap (see streamLoadingRef).
     streamLoadingRef.current = true;
     let cancelled = false;
+    const abortController = new AbortController();
     (async () => {
       // The SAME quality the prefetch path uses (settingsRef, read at fetch
       // time) so a loaded track and its prefetched successor never diverge —
@@ -631,7 +643,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         `&quality=${encodeURIComponent(settingsRef.current.quality)}` +
         durParam;
       try {
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: abortController.signal });
         const data: unknown = await res.json();
         if (cancelled) return;
         if (!res.ok || (data as { ok?: boolean })?.ok !== true) {
@@ -670,14 +682,13 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         // audit finding). Real load failures surface via the audio 'error'
         // event; an autoplay-block rejection on reload restore is expected.
         if (stateRef.current.playing) void audio.play().catch(() => undefined);
-      } catch {
-        if (!cancelled) {
-          boundTrackRef.current = null;
-          boundAttemptRef.current = -1;
-          boundSrcAttrRef.current = null;
-          activeBindTokenRef.current += 1;
-          handlePlaybackFailure("resolve", t);
-        }
+      } catch (err) {
+        if (cancelled || (err as { name?: string })?.name === "AbortError") return;
+        boundTrackRef.current = null;
+        boundAttemptRef.current = -1;
+        boundSrcAttrRef.current = null;
+        activeBindTokenRef.current += 1;
+        handlePlaybackFailure("resolve", t);
       } finally {
         if (!cancelled) streamLoadingRef.current = false;
       }
@@ -685,6 +696,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
 
     return () => {
       cancelled = true;
+      abortController.abort();
       // Always release the loading flag. The old effect's cleanup runs BEFORE
       // the new effect body, which re-sets it to true if the new run starts a
       // non-cached fetch — so resetting unconditionally here is safe and cannot
@@ -817,22 +829,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     toast.error(state.error);
   }, [state.error]);
 
-  // Confirm a genuinely NEW now-playing track with a short-lived toast. Lights-out
-  // by design (the mini player already shows now-playing), so it only fires when:
-  //   - the provider has passed initial mount (initializedRef),
-  //   - audio is actually playing (respect `playing`, so a loaded-but-paused track
-  //     or a restored session awaiting a gesture never announces),
-  //   - the track id actually changed (dedupe by lastNowPlayingIdRef), and
-  //   - the track was not the one silently restored on reload (restoredPlayingIdRef).
-  useEffect(() => {
-    if (!initializedRef.current) return; // not the "very first empty load"
-    const t = state.loadedTrack;
-    if (!state.playing || !t) return;
-    if (t.id === lastNowPlayingIdRef.current) return; // same track unchanged
-    if (t.id === restoredPlayingIdRef.current) return; // reload-restore, not a fresh play
-    lastNowPlayingIdRef.current = t.id;
-    toast.info(`Now playing: ${t.title}`);
-  }, [state.loadedTrack, state.playing]);
+  // NOTE: "Now playing" toast is fired inside the <audio> `onPlaying` listener
+  // below (not here) so a track that fails /api/stream and auto-skips never
+  // flashes both "Now playing" and "Skipped" simultaneously.
 
   // Play/pause the underlying element when `playing` flips, except while a NEW
   // stream is still being resolved/set (streamLoadingRef) — there the
@@ -905,6 +904,15 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       // guarded, and wrapped in try/catch so a history write can NEVER break
       // playback (worst case the play simply isn't logged).
       const s = stateRef.current;
+      if (
+        s.loadedTrack &&
+        initializedRef.current &&
+        s.loadedTrack.id !== lastNowPlayingIdRef.current &&
+        s.loadedTrack.id !== restoredPlayingIdRef.current
+      ) {
+        lastNowPlayingIdRef.current = s.loadedTrack.id;
+        toast.info(`Now playing: ${s.loadedTrack.title}`);
+      }
       if (s.loadedTrack && recordedPlayIdRef.current !== s.loadedTrack.id) {
         recordedPlayIdRef.current = s.loadedTrack.id;
         // A genuine user-initiated play just happened, so the reload-restore

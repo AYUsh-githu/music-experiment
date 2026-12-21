@@ -78,8 +78,20 @@ export function logLrcLibOutcome(
     store?: LyricsLogThrottleStore;
     now?: number;
     warn?: (line: string) => void;
+    debug?: (line: string) => void;
+    debugEnabled?: boolean;
   },
 ): void {
+  // Expected 404/4xx lookup misses are downgraded to debug (suppressed unless
+  // LYRICS_DEBUG=1 or an explicit debug logger is supplied by tests).
+  if (outcome === "miss") {
+    const enabled = options?.debugEnabled ?? process.env.LYRICS_DEBUG === "1";
+    if (!enabled) return;
+    const debug = options?.debug ?? console.debug;
+    debug(`[api/lyrics] lrclib step=${step} status=${status} outcome=miss`);
+    return;
+  }
+
   const store = options?.store ?? getGlobalLogThrottleStore();
   const now = options?.now ?? Date.now();
   const warn = options?.warn ?? console.warn;

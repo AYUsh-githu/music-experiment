@@ -1,25 +1,25 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cleanArtist, cleanTitle, cleanTrackQuery } from "@/lib/server/text";
+import { cleanArtist, cleanTitle, cleanTrackQuery, parseTrackQuery } from "@/lib/server/text";
 import {
   durationToleranceSec,
   normalizeMatchArtist,
   normalizeMatchTitle,
+  scoreCandidate,
 } from "@/lib/server/match";
 
 describe("text cleaners & match normalizers", () => {
-  it("cleanTitle strips trailing official-video / audio / lyrics / remix / live bracket clutter", () => {
+  it("cleanTitle strips benign YouTube clutter while preserving real version qualifiers", () => {
     const cases: Array<[string, string]> = [
       ["Blinding Lights (Official Video)", "Blinding Lights"],
       ["Shape of You (Official Music Video)", "Shape of You"],
       ["Hello (OFFICIAL AUDIO)", "Hello"],
       ["Golden Hour (Official Visualizer)", "Golden Hour"],
       ["Midnight City (Lyrics)", "Midnight City"],
-      ["Instant Crush (Remix)", "Instant Crush"],
-      ["Hotel California [Live]", "Hotel California"],
-      // Single-pass order strips trailing () first, then []; stacked trailing () + [] leaves ().
-      ["Song Name (Official Video) [Live]", "Song Name (Official Video)"],
-      // Mid-title parenthesized text stays intact.
+      ["Instant Crush (Remix)", "Instant Crush (Remix)"],
+      ["Hotel California [Live]", "Hotel California [Live]"],
+      ["Song Name (Official Video) [Live]", "Song Name [Live]"],
+      ["Alakaa Lona (Tamil) Video Song | Dhanush | Sai Pallavi", "Alakaa Lona"],
       ["Track (Part 2) Radio Mix", "Track (Part 2) Radio Mix"],
       ["   Plain Song   ", "Plain Song"],
       ["", ""],
@@ -27,6 +27,52 @@ describe("text cleaners & match normalizers", () => {
     for (const [input, expected] of cases) {
       assert.equal(cleanTitle(input), expected, `cleanTitle(${JSON.stringify(input)})`);
     }
+  });
+
+  it("parseTrackQuery and scoreCandidate handle real-world Vercel log cases", () => {
+    const ethereal = parseTrackQuery({
+      title: "TXMY x Freya Ridings - 'Ethereal' (Official Lyric Video)",
+      artist: "Freya Ridings",
+    });
+    assert.equal(ethereal.coreTitle, "Ethereal");
+    assert.equal(ethereal.hasVersionQualifier, false);
+    assert.ok(ethereal.artists.includes("TXMY"));
+    assert.ok(ethereal.artists.includes("Freya Ridings"));
+
+    // Original Ethereal by TXMY matches collaboration query
+    const etherealMatch = scoreCandidate(
+      { title: "TXMY x Freya Ridings - 'Ethereal' (Official Lyric Video)", artist: "Freya Ridings" },
+      { title: "Ethereal", artist: "TXMY" },
+    );
+    assert.equal(etherealMatch.accepted, true);
+
+    // Cover / unrelated tracks remain rejected
+    const coverMatch = scoreCandidate(
+      { title: "TXMY x Freya Ridings - 'Ethereal' (Official Lyric Video)", artist: "Freya Ridings" },
+      { title: "Ethereal (cover) | TXMY x Freya Ridings", artist: "Some Cover Artist" },
+    );
+    assert.equal(coverMatch.accepted, false);
+
+    const coverByRin = scoreCandidate(
+      { title: "TXMY x Freya Ridings - 'Ethereal' (Official Lyric Video)", artist: "Freya Ridings" },
+      { title: "Freya Ridings/Txmy - Ethereal | Cover by Rin", artist: "Rin" },
+    );
+    assert.equal(coverByRin.accepted, false);
+
+    // Derivative track does NOT generate a studio-original fallback query
+    const coverTrack = parseTrackQuery({
+      title: "Ethereal (Cover)",
+      artist: "Freya Ridings",
+    });
+    assert.equal(coverTrack.hasVersionQualifier, true);
+    assert.equal(coverTrack.fallbackQuery, null);
+
+    // Timeless collaboration matches primary artist cleanly
+    const timelessMatch = scoreCandidate(
+      { title: "The Weeknd, Playboi Carti - Timeless", artist: "The Weeknd" },
+      { title: "Timeless", artist: "The Weeknd, Playboi Carti" },
+    );
+    assert.equal(timelessMatch.accepted, true);
   });
 
   it("cleanArtist removes featuring clauses", () => {

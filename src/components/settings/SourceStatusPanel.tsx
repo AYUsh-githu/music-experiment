@@ -72,10 +72,22 @@ function describeFailureKind(kind?: string): string | null {
   }
 }
 
-type DerivedStatus = "Working" | "Not working" | "Unknown";
+type DerivedStatus = "Working" | "Blocked" | "Local only" | "Not working" | "Unknown";
 
-function deriveStatus(entry: HealthSourceEntry | undefined): DerivedStatus {
+function deriveStatus(
+  id: StreamSourceId,
+  entry: HealthSourceEntry | undefined,
+  ytdlpPresent?: boolean,
+): DerivedStatus {
+  if (id === "ytdlp") {
+    if (entry?.lastFailureKind === "binary_missing" || ytdlpPresent === false) {
+      return "Local only";
+    }
+  }
   if (!entry) return "Unknown";
+  if (id === "youtube" && entry.okCount === 0 && entry.failCount > 0) {
+    return "Blocked";
+  }
   if (entry.probe) {
     return entry.probe.status === "up" ? "Working" : "Not working";
   }
@@ -299,18 +311,26 @@ export default function SourceStatusPanel() {
 
             {SOURCE_ORDER.map((item) => {
               const entry = data?.sources[item.id];
-              const status = deriveStatus(entry);
+              const status = deriveStatus(item.id, entry, data?.ytdlp.present);
               const failureSentence = describeFailureKind(entry?.lastFailureKind);
               const descParts = [item.role];
               if (entry && (entry.okCount > 0 || entry.failCount > 0)) {
                 descParts.push(`${entry.okCount} ok / ${entry.failCount} failed`);
               }
-              if (failureSentence) {
+              if (status === "Blocked") {
+                descParts.push("Recent stream extraction blocked — probe checks reachability only");
+              } else if (status === "Local only") {
+                descParts.push("Skipped in cloud — available when yt-dlp is installed locally");
+              } else if (failureSentence) {
                 descParts.push(`Last issue: ${failureSentence}`);
               }
 
               const StatusIcon =
-                status === "Working" ? Check : status === "Not working" ? X : Clock;
+                status === "Working"
+                  ? Check
+                  : status === "Not working"
+                    ? X
+                    : Clock;
               const tone =
                 status === "Working"
                   ? "accent"
@@ -332,6 +352,8 @@ export default function SourceStatusPanel() {
                         className={cn(
                           "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold",
                           status === "Working" && "bg-accent/15 text-accent",
+                          status === "Blocked" && "bg-amber-500/15 text-amber-400",
+                          status === "Local only" && "bg-surface-2 text-muted",
                           status === "Not working" && "bg-danger/15 text-danger",
                           status === "Unknown" && "bg-surface-2 text-muted",
                         )}
