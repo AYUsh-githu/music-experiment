@@ -39,6 +39,11 @@ import type { ApiError, SourceId, StreamResponse, Track, TrackId } from "@/lib/t
  */
 const MAX_DURATION_SEC = 21_600;
 
+/** Allow serverless extraction retries across Saavn/YouTube clients without premature cutoff.
+ *  Note: `export const runtime = 'nodejs'` is omitted because Next 16 Cache Components
+ *  runs on the Node.js runtime by default and forbids an explicit `runtime` export. */
+export const maxDuration = 60;
+
 export async function GET(request: NextRequest): Promise<NextResponse<StreamResponse>> {
   const sp = request.nextUrl.searchParams;
   const vidCheck = parseVideoIdParam(sp.get("videoId"), { required: false });

@@ -96,7 +96,7 @@ function getSharedCaches(): SharedCaches {
   if (existing?.healthCache && existing?.streamCache) return existing;
   const fresh: SharedCaches = {
     healthCache: new TTLCache<boolean>(60_000, 32),
-    streamCache: new TTLCache<string>(30 * 60 * 1000, 256),
+    streamCache: new TTLCache<string>(2 * 60 * 60 * 1000, 256),
   };
   g[GLOBAL_CACHES_KEY] = fresh;
   return fresh;

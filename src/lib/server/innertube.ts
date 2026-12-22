@@ -19,7 +19,7 @@
  *
  * SERVER-ONLY — never import this module from a client component.
  */
-import { Innertube, ClientType, Log } from "youtubei.js";
+import { Innertube, ClientType, Log, ProtoUtils, Utils } from "youtubei.js";
 import type { Innertube as InnertubeType } from "youtubei.js";
 
 export type YtJsLogLevelName = "none" | "error" | "warning" | "info" | "debug";
@@ -76,10 +76,10 @@ const SESSION_CLIENT = ClientType.WEB;
  * usable audio URL, falling through to the next on failure.
  *
  * ORDER & WHY (verified against youtubei.js 18.3.0's CLIENTS map):
- *   'IOS'        → NAME 'iOS'; preferred first per the streaming-fallback brief.
- *   'ANDROID_VR' → NAME 'ANDROID_VR'; the client PROVEN to return working URLs
- *                  in this app today (more audio formats: mp4 139/140 + opus/webm
- *                  249/251). Kept second as the known-good defensive pick.
+ *   'ANDROID_VR' → NAME 'ANDROID_VR'; currently the strongest client against
+ *                  PO-token / bot detection (mp4 139/140 + opus/webm 249/251).
+ *   'ANDROID'    → NAME 'ANDROID'; strong mobile fallback.
+ *   'IOS'        → NAME 'iOS'; secondary mobile fallback.
  *   'MWEB', 'TV', 'WEB' follow as further fallbacks.
  *
  * IMPORTANT: these strings are the CLIENTS KEYS accepted by `getBasicInfo`'s
@@ -88,13 +88,21 @@ const SESSION_CLIENT = ClientType.WEB;
  * `'TVHTML5'` literally would fail youtubei.js's `SUPPORTED_CLIENTS` check and
  * throw ("Invalid client") — never use the NAME here.
  */
-export type StreamClient = "IOS" | "ANDROID_VR" | "MWEB" | "TV" | "WEB";
+export type StreamClient = "ANDROID_VR" | "ANDROID" | "IOS" | "MWEB" | "TV" | "WEB";
 export const streamClients: readonly StreamClient[] = [
-  "IOS",
   "ANDROID_VR",
+  "ANDROID",
+  "IOS",
   "MWEB",
   "TV",
   "WEB",
+];
+
+/** Default primary mobile fallback client list for fresh-visitorData retries. */
+export const RETRY_STREAM_CLIENTS: readonly StreamClient[] = [
+  "ANDROID_VR",
+  "ANDROID",
+  "IOS",
 ];
 
 /**
@@ -104,21 +112,67 @@ export const streamClients: readonly StreamClient[] = [
  */
 export const STREAM_CLIENT = "ANDROID_VR";
 
+export type YoutubeFailureKind =
+  | "bot_check"
+  | "po_token"
+  | "http_403"
+  | "empty_formats"
+  | "timeout"
+  | "video_unavailable"
+  | "STREAM_UNAVAILABLE";
+
+/** Classifies a youtubei.js error / playability message into a structured failure kind. */
+export function classifyYoutubeError(raw: string): YoutubeFailureKind {
+  const s = (raw ?? "").toLowerCase();
+  if (/sign in to confirm|not a bot|login_required|bot detection|consent/.test(s)) {
+    return "bot_check";
+  }
+  if (/po[_ -]?token|integrity/.test(s)) {
+    return "po_token";
+  }
+  if (/\b403\b|forbidden/.test(s)) {
+    return "http_403";
+  }
+  if (/timed out|timeout|aborted|aborterror/.test(s)) {
+    return "timeout";
+  }
+  if (/video unavailable|private video|removed|age[- ]restricted|members[- ]only|unplayable/.test(s)) {
+    return "video_unavailable";
+  }
+  if (/empty|no[_ ]usable|no[_ ]audio|no[_ ]formats|no[_ ]streaming|no[_ ]hls/.test(s)) {
+    return "empty_formats";
+  }
+  return "STREAM_UNAVAILABLE";
+}
+
+function generateFreshVisitorData(): string {
+  return ProtoUtils.encodeVisitorData(
+    Utils.generateRandomString(11),
+    Math.floor(Date.now() / 1000),
+  );
+}
+
 /**
  * Builds `Innertube.create(...)` options from env vars, trimming whitespace so
  * blank values keep keyless operation (`session.logged_in = false`) while real
  * `YTM_COOKIE` / `YTM_VISITOR_DATA` flow into `Session` -> `HTTPClient` for
  * every `getBasicInfo(id, { client })` stream lookup (`VISIONOS` + matrix).
+ * When `YTM_VISITOR_DATA` is absent or `forceFreshVisitorData` is true, mints
+ * a fresh `visitor_data` token locally via `youtubei.js`.
  */
 export function buildInnertubeCreateOptions(
   env: Readonly<Record<string, string | undefined>> = process.env,
+  opts?: { forceFreshVisitorData?: boolean },
 ): {
   client_type: ClientType;
   cookie?: string;
   visitor_data?: string;
 } {
   const cookie = env.YTM_COOKIE?.trim();
-  const visitorData = env.YTM_VISITOR_DATA?.trim();
+  const envVisitorData = env.YTM_VISITOR_DATA?.trim();
+  const visitorData = opts?.forceFreshVisitorData
+    ? generateFreshVisitorData()
+    : envVisitorData || undefined;
   return {
     // Keep the session on WEB so search/related/health parse correctly.
     client_type: SESSION_CLIENT,
@@ -128,28 +182,63 @@ export function buildInnertubeCreateOptions(
   };
 }
 
-let cached: Promise<InnertubeType> | null = null;
+const INNERTUBE_CACHE_KEY = "__sonic_innertube_session_v1__";
+
+interface InnertubeGlobalSlot {
+  cached: Promise<InnertubeType> | null;
+}
+
+function getInnertubeSlot(): InnertubeGlobalSlot {
+  const g = globalThis as Record<string, unknown>;
+  const existing = g[INNERTUBE_CACHE_KEY] as InnertubeGlobalSlot | undefined;
+  if (existing && "cached" in existing) return existing;
+  const fresh: InnertubeGlobalSlot = { cached: null };
+  g[INNERTUBE_CACHE_KEY] = fresh;
+  return fresh;
+}
+
+/** Clears the cached Innertube session (used when rotating visitorData). */
+export function resetInnertubeSession(): void {
+  getInnertubeSlot().cached = null;
+}
 
 /**
  * Returns the shared Innertube instance, creating it on first call.
  *
- * SINGLETON GUARANTEE: the `Innertube.create(...)` promise itself is memoized in
- * `cached`, so every caller reuses the same in-flight/resolved session rather
- * than paying the (expensive) player/config round-trips each time. On failure
- * the `.catch` clears `cached` so a transient startup error does NOT poison the
- * process forever — the next call retries creation fresh.
+ * SINGLETON GUARANTEE: the `Innertube.create(...)` promise itself is memoized on
+ * `globalThis`, so every route bundle reuses the same in-flight/resolved session
+ * rather than paying the (expensive) player/config round-trips each time. On
+ * failure the `.catch` clears the slot so a transient startup error does NOT
+ * poison the process forever.
  */
 export function getInnertube(): Promise<InnertubeType> {
   configureYoutubeLogLevel();
-  if (!cached) {
-    cached = Innertube.create(buildInnertubeCreateOptions()).catch((err: unknown) => {
-      // Reset the cache so a broken startup can be retried on the next request
-      // instead of being cached-forever-failed.
-      cached = null;
+  const slot = getInnertubeSlot();
+  if (!slot.cached) {
+    slot.cached = Innertube.create(buildInnertubeCreateOptions()).catch((err: unknown) => {
+      slot.cached = null;
       throw err;
     });
   }
-  return cached;
+  return slot.cached;
+}
+
+/**
+ * Creates a one-off Innertube session with a freshly generated `visitor_data`
+ * token (leaving the shared session intact unless the retry succeeds, or
+ * promoting it on caller request). Useful when YouTube bot-checks a stale
+ * visitor token on serverless IPs.
+ */
+export async function createFreshVisitorInnertube(): Promise<InnertubeType> {
+  configureYoutubeLogLevel();
+  return Innertube.create(
+    buildInnertubeCreateOptions(process.env, { forceFreshVisitorData: true }),
+  );
+}
+
+/** Promotes a fresh working Innertube session to the shared `globalThis` singleton. */
+export function promoteInnertubeSession(instance: InnertubeType): void {
+  getInnertubeSlot().cached = Promise.resolve(instance);
 }
 
 /**
@@ -161,6 +250,10 @@ export function getInnertube(): Promise<InnertubeType> {
  * getStream code already consumes loosely.
  */
 export interface StreamingInfo {
+  playability_status?: {
+    status?: string;
+    reason?: string;
+  };
   streaming_data?: {
     hls_manifest_url?: string;
     formats?: Array<{ has_audio?: boolean; url?: string }>;
@@ -198,64 +291,139 @@ function hasUsableAudioUrl(info: StreamingInfo): boolean {
   );
 }
 
+export interface StreamingFormatAttempt {
+  info: StreamingInfo | null;
+  client: StreamClient | null;
+  clientErrors: string[];
+  primaryKind: YoutubeFailureKind;
+}
+
+function summarizePlayabilityFailure(info: StreamingInfo): {
+  kind: YoutubeFailureKind;
+  detail: string;
+} {
+  const status = info.playability_status?.status ?? "";
+  const reason = info.playability_status?.reason ?? "";
+  const combined = [status, reason].filter(Boolean).join(": ");
+  if (combined) {
+    return { kind: classifyYoutubeError(combined), detail: combined.slice(0, 80) };
+  }
+  return { kind: "empty_formats", detail: "no_usable_audio_url" };
+}
+
 /**
- * Iterates the CLIENT MATRIX in order, calling `getBasicInfo(videoId, { client })`
- * per client, and returns the first client whose response includes a usable
- * non-empty, deciphered, https audio URL.
- *
- * WHY: no single inner client is guaranteed to hand back a streamable URL (WEB
- * is PO-Token-walled; a given video may be playable only under one mobile client).
- * Trying the matrix in order with graceful per-client failure makes streaming as
- * resilient as the fallback brief requires while keeping the known-good
- * ANDROID_VR as the second pick.
- *
- * Throws only if the shared session itself cannot be created; a per-client
- * rejection is swallowed and we just move to the next candidate.
+ * Iterates the CLIENT MATRIX (`ANDROID_VR` → `ANDROID` → `IOS` → `MWEB` → `TV` → `WEB`),
+ * calling `getBasicInfo(videoId, { client })` per client, and records exact failure
+ * kinds per client so callers can expose real diagnostic info in `attempts`.
  */
 export async function tryGetStreamingFormats(
-  videoId: string
-): Promise<{ info: StreamingInfo; client: StreamClient } | null> {
-  const yt = await getInnertube();
-  for (const client of streamClients) {
+  videoId: string,
+  opts?: {
+    clients?: readonly StreamClient[];
+    innertube?: InnertubeType;
+    perClientTimeoutMs?: number;
+  },
+): Promise<StreamingFormatAttempt> {
+  const yt = opts?.innertube ?? (await getInnertube());
+  const clients = opts?.clients ?? streamClients;
+  const perClientTimeoutMs = opts?.perClientTimeoutMs ?? 6_000;
+  const clientErrors: string[] = [];
+  const kindCounts = new Map<YoutubeFailureKind, number>();
+
+  const bumpKind = (kind: YoutubeFailureKind) => {
+    kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1);
+  };
+
+  for (const client of clients) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const info = await yt.getBasicInfo(videoId, { client });
+      const info = (await Promise.race([
+        yt.getBasicInfo(videoId, { client }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`${client} getBasicInfo timed out`)),
+            perClientTimeoutMs,
+          );
+        }),
+      ])) as unknown as StreamingInfo;
+
       if (hasUsableAudioUrl(info)) {
-        // got the winning client — hand back its info + which client served it.
-        return { info, client };
+        return {
+          info,
+          client,
+          clientErrors,
+          primaryKind: "STREAM_UNAVAILABLE",
+        };
       }
-    } catch {
-      // This client threw (network, extraction, PO-Token, parse) or yielded no
-      // usable URL — move on to the next candidate in the matrix.
+      const fail = summarizePlayabilityFailure(info);
+      bumpKind(fail.kind);
+      clientErrors.push(`${client}:${fail.kind}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      const kind = classifyYoutubeError(msg);
+      bumpKind(kind);
+      clientErrors.push(`${client}:${kind}`);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
-  return null;
+
+  // Pick the most informative systemic kind over generic fallback.
+  const priorityOrder: YoutubeFailureKind[] = [
+    "bot_check",
+    "po_token",
+    "http_403",
+    "timeout",
+    "video_unavailable",
+    "empty_formats",
+    "STREAM_UNAVAILABLE",
+  ];
+  const primaryKind =
+    priorityOrder.find((k) => (kindCounts.get(k) ?? 0) > 0) ?? "STREAM_UNAVAILABLE";
+
+  return { info: null, client: null, clientErrors, primaryKind };
+}
+
+export interface HlsAudioAttempt {
+  hit: { playlistUrl: string; format: string } | null;
+  kind?: YoutubeFailureKind;
+  detail?: string;
 }
 
 /**
  * Extracts a playable HLS audio media playlist URL using the VISIONOS client.
- *
- * WHY VISIONOS HLS: direct `videoplayback` URLs from IOS/ANDROID_VR without a
- * PO Token are HTTP-403 rejected past ~1 MiB (and on open-ended `bytes=0-`
- * browser requests). VISIONOS exposes an un-gated `manifest.googlevideo.com`
- * master playlist whose audio renditions (group `234` AAC-LC high, `233` HE-AAC
- * low) serve every segment to completion cleanly.
+ * Returns structured failure diagnostics when extraction fails instead of
+ * swallowing the underlying error.
  */
 export async function tryGetHlsAudioUrl(
   videoId: string,
   quality: "best" | "low" = "best",
-): Promise<{ playlistUrl: string; format: string } | null> {
+  opts?: { innertube?: InnertubeType },
+): Promise<HlsAudioAttempt> {
   try {
-    const yt = await getInnertube();
+    const yt = opts?.innertube ?? (await getInnertube());
     const info = (await yt.getBasicInfo(videoId, {
       client: "VISIONOS" as unknown as StreamClient,
     })) as unknown as StreamingInfo;
     const hlsUrl = info.streaming_data?.hls_manifest_url;
     if (typeof hlsUrl !== "string" || !hlsUrl.startsWith("https://")) {
-      return null;
+      const fail = summarizePlayabilityFailure(info);
+      return {
+        hit: null,
+        kind: fail.kind,
+        detail: `VISIONOS:${fail.kind}`,
+      };
     }
 
     const res = await fetch(hlsUrl, { signal: AbortSignal.timeout(6_000) });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const kind = res.status === 403 ? "http_403" : classifyYoutubeError(`HTTP ${res.status}`);
+      return {
+        hit: null,
+        kind,
+        detail: `VISIONOS:http_${res.status}`,
+      };
+    }
     const master = await res.text();
 
     let uri234: string | null = null;
@@ -277,10 +445,14 @@ export async function tryGetHlsAudioUrl(
         ? (uri233 ?? uri234 ?? fallbackUri)
         : (uri234 ?? uri233 ?? fallbackUri);
 
-    if (!chosen) return null;
-    return { playlistUrl: chosen, format: "audio/aac" };
-  } catch {
-    return null;
+    if (!chosen) {
+      return { hit: null, kind: "empty_formats", detail: "VISIONOS:no_hls_audio" };
+    }
+    return { hit: { playlistUrl: chosen, format: "audio/aac" } };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? "");
+    const kind = classifyYoutubeError(msg);
+    return { hit: null, kind, detail: `VISIONOS:${kind}` };
   }
 }
 

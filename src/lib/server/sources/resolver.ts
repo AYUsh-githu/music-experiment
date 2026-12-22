@@ -39,11 +39,16 @@ export type StreamStrategy = "ytdlp-first" | "youtube-first" | "hedged" | "saavn
 const DEFAULT_STREAM_STRATEGY: StreamStrategy = "youtube-first";
 const HEDGE_DELAY_MS = 800;
 
-export const YT_BREAKER_THRESHOLD = 3;
-export const YT_BREAKER_COOLDOWN_MS = 5 * 60 * 1000;
+export const YT_BREAKER_THRESHOLD = 6;
+export const YT_BREAKER_COOLDOWN_MS = 45 * 1000;
 const YT_BREAKER_KEY = "__sonic_yt_circuit_breaker_v1__";
 
+const YT_BREAKER_IGNORED_KINDS = new Set(["video_unavailable"]);
+
+type YoutubeCircuitPhase = "closed" | "open" | "half_open";
+
 interface YoutubeCircuitState {
+  phase: YoutubeCircuitPhase;
   consecutiveFailures: number;
   openUntilMs: number;
 }
@@ -51,36 +56,88 @@ interface YoutubeCircuitState {
 function getYoutubeCircuitState(): YoutubeCircuitState {
   const g = globalThis as Record<string, unknown>;
   const existing = g[YT_BREAKER_KEY] as YoutubeCircuitState | undefined;
-  if (existing && typeof existing.consecutiveFailures === "number" && typeof existing.openUntilMs === "number") {
+  if (
+    existing &&
+    typeof existing.consecutiveFailures === "number" &&
+    typeof existing.openUntilMs === "number"
+  ) {
+    if (!existing.phase) {
+      existing.phase = existing.openUntilMs > Date.now() ? "open" : "closed";
+    }
     return existing;
   }
-  const fresh: YoutubeCircuitState = { consecutiveFailures: 0, openUntilMs: 0 };
+  const fresh: YoutubeCircuitState = {
+    phase: "closed",
+    consecutiveFailures: 0,
+    openUntilMs: 0,
+  };
   g[YT_BREAKER_KEY] = fresh;
   return fresh;
 }
 
-export function isYoutubeCircuitOpen(nowMs: number = Date.now()): boolean {
+export function getYoutubeCircuitRemainingMs(nowMs: number = Date.now()): number {
   const state = getYoutubeCircuitState();
-  return state.openUntilMs > nowMs;
+  if (state.phase !== "open") return 0;
+  return Math.max(0, state.openUntilMs - nowMs);
 }
 
-export function recordYoutubeResult(ok: boolean, kind?: string, nowMs: number = Date.now()): void {
+export function isYoutubeCircuitOpen(nowMs: number = Date.now()): boolean {
+  const state = getYoutubeCircuitState();
+  if (state.phase === "open" || state.openUntilMs > 0) {
+    if (nowMs >= state.openUntilMs) {
+      // Transition OPEN -> HALF_OPEN so one real request probes recovery.
+      state.phase = "half_open";
+      state.openUntilMs = 0;
+      console.info(
+        `[youtube-breaker] half-open after ${Math.round(YT_BREAKER_COOLDOWN_MS / 1000)}s cooldown — retrying YouTube`,
+      );
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function recordYoutubeResult(
+  ok: boolean,
+  kind?: string,
+  nowMs: number = Date.now(),
+): void {
   const state = getYoutubeCircuitState();
   if (ok) {
+    if (state.phase !== "closed" || state.consecutiveFailures > 0) {
+      console.info(
+        `[youtube-breaker] closed (recovered after ${state.consecutiveFailures} failures)`,
+      );
+    }
+    state.phase = "closed";
     state.consecutiveFailures = 0;
     state.openUntilMs = 0;
     return;
   }
-  if (kind === "STREAM_UNAVAILABLE") {
-    state.consecutiveFailures += 1;
-    if (state.consecutiveFailures >= YT_BREAKER_THRESHOLD) {
-      state.openUntilMs = nowMs + YT_BREAKER_COOLDOWN_MS;
-    }
+
+  // Per-video restrictions (deleted, private, age-gated) do not mean YouTube
+  // itself is blocked globally.
+  if (kind && YT_BREAKER_IGNORED_KINDS.has(kind)) {
+    return;
+  }
+
+  state.consecutiveFailures += 1;
+  if (state.phase === "half_open" || state.consecutiveFailures >= YT_BREAKER_THRESHOLD) {
+    state.phase = "open";
+    state.openUntilMs = nowMs + YT_BREAKER_COOLDOWN_MS;
+    console.warn(
+      `[youtube-breaker] opened (failures=${state.consecutiveFailures}, kind=${kind ?? "unknown"}, cooldown=${Math.round(YT_BREAKER_COOLDOWN_MS / 1000)}s)`,
+    );
   }
 }
 
-export function resetYoutubeCircuitBreaker(): void {
+export function resetYoutubeCircuitBreaker(reason = "manual"): void {
   const state = getYoutubeCircuitState();
+  if (state.phase !== "closed" || state.consecutiveFailures > 0 || state.openUntilMs > 0) {
+    console.info(`[youtube-breaker] reset (${reason})`);
+  }
+  state.phase = "closed";
   state.consecutiveFailures = 0;
   state.openUntilMs = 0;
 }
@@ -307,12 +364,14 @@ async function tryYtDlp(
 
 async function tryYoutube(track: Track, quality: "best" | "low"): Promise<EngineAttemptResult> {
   if (isYoutubeCircuitOpen()) {
+    const remainingSec = Math.max(1, Math.ceil(getYoutubeCircuitRemainingMs() / 1000));
     return {
       attempt: {
         source: "youtube",
         outcome: "skipped",
         ms: 0,
         kind: "circuit_open",
+        detail: `cooling down (${remainingSec}s left)`,
       },
     };
   }
@@ -823,8 +882,12 @@ export async function sourceHealth(): Promise<Record<string, boolean>> {
     sources.saavn.isAvailable(),
     sources.ytdlp.isAvailable(),
   ]);
+  const ytUp = youtube.status === "fulfilled" ? youtube.value : false;
+  if (ytUp && isYoutubeCircuitOpen()) {
+    resetYoutubeCircuitBreaker("health_check");
+  }
   return {
-    youtube: youtube.status === "fulfilled" ? youtube.value : false,
+    youtube: ytUp,
     itunes: itunes.status === "fulfilled" ? itunes.value : false,
     saavn: saavn.status === "fulfilled" ? saavn.value : false,
     ytdlp: ytdlp.status === "fulfilled" ? ytdlp.value : false,
@@ -877,5 +940,8 @@ export async function sourceHealthDetailed(): Promise<
     probeSource(() => sources.saavn.isAvailable()),
     probeSource(() => sources.itunes.isAvailable()),
   ]);
+  if (youtube.status === "up" && isYoutubeCircuitOpen()) {
+    resetYoutubeCircuitBreaker("health_check");
+  }
   return { ytdlp, youtube, saavn, itunes };
 }

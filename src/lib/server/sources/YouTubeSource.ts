@@ -11,10 +11,16 @@
  * so the resolver transparently fails over to iTunes previews.
  */
 import {
+  classifyYoutubeError,
+  createFreshVisitorInnertube,
   getInnertube,
+  promoteInnertubeSession,
+  RETRY_STREAM_CLIENTS,
   STREAM_CLIENT,
   tryGetHlsAudioUrl,
   tryGetStreamingFormats,
+  type StreamingInfo,
+  type YoutubeFailureKind,
 } from "@/lib/server/innertube";
 import { healthCache } from "@/lib/server/cache";
 import { buildProxyUrl, mimeOf } from "@/lib/server/http";
@@ -191,74 +197,130 @@ export class YouTubeSource implements MusicSource {
    */
   async getStream(id: string, opts?: StreamQualityOpts): Promise<StreamResult> {
     const quality = opts?.quality ?? "best";
+    const diagnostics: string[] = [];
+
+    const selectDirectFormat = (info: StreamingInfo): StreamResult | null => {
+      let chosen: { url?: string } | undefined;
+      if (quality === "low") {
+        try {
+          chosen = info.chooseFormat({ quality: "low", type: "audio" }) as unknown as {
+            url?: string;
+          };
+        } catch {
+          chosen = info.chooseFormat({ quality: "best", type: "audio" }) as unknown as {
+            url?: string;
+          };
+        }
+      } else {
+        chosen = info.chooseFormat({ quality: "best", type: "audio" }) as unknown as {
+          url?: string;
+        };
+      }
+      if (!chosen?.url) return null;
+      const mime = mimeOf(chosen);
+      return { url: buildProxyUrl(chosen.url, mime), format: mime, expiresSec: 6 * 3600 };
+    };
+
     try {
-      // Primary YouTube extraction: VISIONOS HLS audio playlist (`234`/`233`),
-      // which streams the full track without PO-Token 1 MiB cutoff.
+      // 1) Try VISIONOS HLS audio playlist (`234`/`233`).
       const hls = await withTimeout(
         tryGetHlsAudioUrl(id, quality),
         10_000,
         "YouTube HLS getInfo timed out",
       );
-      if (hls) {
+      if (hls.hit) {
         return {
-          url: buildProxyUrl(hls.playlistUrl, hls.format),
-          format: hls.format,
+          url: buildProxyUrl(hls.hit.playlistUrl, hls.hit.format),
+          format: hls.hit.format,
           expiresSec: 6 * 3600,
         };
       }
+      if (hls.detail) diagnostics.push(hls.detail);
 
-      // Fallback: walk the mobile direct-format client matrix.
-      const hit = await withTimeout(
+      // 2) Walk direct-format matrix (`ANDROID_VR` → `ANDROID` → `IOS` → `MWEB` → `TV` → `WEB`).
+      const matrix = await withTimeout(
         tryGetStreamingFormats(id),
-        10_000,
-        "YouTube getInfo timed out"
+        18_000,
+        "YouTube getInfo timed out",
       );
-      if (!hit) {
-        const err: ServiceError = {
-          ok: false,
-          code: "STREAM_UNAVAILABLE",
-          message: "YouTube stream blocked (PO-Token) — trying another source",
-          source: "youtube",
-        };
-        throw err;
-      }
-      const info = hit.info;
-
-      // youtubei.js's chooseFormat either returns a matching Format or throws a
-      // NoStreamingDataError; we cast defensively because we only read .url.
-      let chosen: { url?: string } | undefined;
-      if (quality === "low") {
-        try {
-          chosen = info.chooseFormat({ quality: "low", type: "audio" }) as unknown as { url?: string };
-        } catch {
-          // No low-bitrate audio on this video — degrade to best instead of
-          // losing playback entirely (plan §4.3).
-          chosen = info.chooseFormat({ quality: "best", type: "audio" }) as unknown as { url?: string };
-        }
+      if (matrix.info) {
+        const picked = selectDirectFormat(matrix.info);
+        if (picked) return picked;
+        diagnostics.push(`${matrix.client ?? "direct"}:empty_formats`);
       } else {
-        chosen = info.chooseFormat({ quality: "best", type: "audio" }) as unknown as { url?: string };
+        diagnostics.push(...matrix.clientErrors);
       }
 
-      if (!chosen || !chosen.url) {
-        const err: ServiceError = {
-          ok: false,
-          code: "STREAM_UNAVAILABLE",
-          message: "YouTube stream blocked (PO-Token) — trying another source",
-          source: "youtube",
-        };
-        throw err;
+      let primaryKind: YoutubeFailureKind = matrix.info
+        ? "empty_formats"
+        : matrix.primaryKind;
+
+      // 3) If blocked/empty and visitorData isn't pinned by env, mint one fresh
+      //    visitorData session and retry the top mobile clients once.
+      const retryableWithFreshVisitor =
+        !process.env.YTM_VISITOR_DATA?.trim() &&
+        (primaryKind === "bot_check" ||
+          primaryKind === "po_token" ||
+          primaryKind === "http_403" ||
+          primaryKind === "empty_formats");
+
+      if (retryableWithFreshVisitor) {
+        try {
+          const freshYt = await withTimeout(
+            createFreshVisitorInnertube(),
+            10_000,
+            "YouTube fresh visitor init timed out",
+          );
+          const retry = await withTimeout(
+            tryGetStreamingFormats(id, {
+              clients: RETRY_STREAM_CLIENTS,
+              innertube: freshYt,
+              perClientTimeoutMs: 6_000,
+            }),
+            15_000,
+            "YouTube fresh visitor retry timed out",
+          );
+          if (retry.info) {
+            const picked = selectDirectFormat(retry.info);
+            if (picked) {
+              promoteInnertubeSession(freshYt);
+              return picked;
+            }
+          }
+          if (retry.clientErrors.length > 0) {
+            diagnostics.push(`fresh_vd[${retry.clientErrors.join(",")}]`);
+          }
+          if (retry.primaryKind !== "STREAM_UNAVAILABLE") {
+            primaryKind = retry.primaryKind;
+          }
+        } catch (retryErr) {
+          const rMsg = retryErr instanceof Error ? retryErr.message : String(retryErr ?? "");
+          diagnostics.push(`fresh_vd:${classifyYoutubeError(rMsg)}`);
+        }
       }
 
-      const mime = mimeOf(chosen);
-      return { url: buildProxyUrl(chosen.url, mime), format: mime, expiresSec: 6 * 3600 };
-    } catch (e) {
-      // Normalize any timeout/network error into a typed failover trigger, but
-      // pass through the already-typed STREAM_UNAVAILABLE unchanged.
-      if ((e as ServiceError)?.code === "STREAM_UNAVAILABLE") throw e;
+      const detail =
+        diagnostics.length > 0
+          ? diagnostics.join("; ").slice(0, 190)
+          : "YouTube stream extraction failed";
       const err: ServiceError = {
         ok: false,
-        code: "STREAM_UNAVAILABLE",
-        message: (e as Error).message ?? "YouTube stream unavailable",
+        code: primaryKind,
+        message: detail,
+        source: "youtube",
+      };
+      throw err;
+    } catch (e) {
+      const maybeSvc = e as Partial<ServiceError>;
+      if (maybeSvc?.source === "youtube" && typeof maybeSvc?.code === "string" && maybeSvc.code) {
+        throw e;
+      }
+      const rawMsg = e instanceof Error ? e.message : String(e ?? "YouTube stream unavailable");
+      const kind = classifyYoutubeError(rawMsg);
+      const err: ServiceError = {
+        ok: false,
+        code: kind,
+        message: rawMsg.slice(0, 190),
         source: "youtube",
       };
       throw err;
