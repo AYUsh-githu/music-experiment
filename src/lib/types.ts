@@ -150,6 +150,10 @@ export type HealthResponse =
           ms: number;
         };
       };
+      ffmpeg?: {
+        present: boolean;
+      };
+      cookiesLoaded?: boolean;
       sources: Record<StreamSourceId, HealthSourceEntry>;
       recent: {
         lastServed: {

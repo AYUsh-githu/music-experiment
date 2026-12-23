@@ -16,6 +16,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { TTLCache } from "@/lib/server/cache";
 import {
   getConfiguredJsRuntime,
+  isCookiesFileLoaded,
+  isFfmpegAvailable,
   isYtDlpBinaryAvailable,
   resolveYtDlpBinary,
   runYtDlp,
@@ -130,6 +132,10 @@ async function buildShallowPayload(): Promise<DeepPayload> {
       jsRuntime: safeJsRuntimeLabel(),
       nodeVersion: process.version,
     },
+    ffmpeg: {
+      present: isFfmpegAvailable(),
+    },
+    cookiesLoaded: isCookiesFileLoaded(),
     sources: sourcesMap,
     recent: {
       lastServed: telemetry.lastServed,
@@ -174,6 +180,8 @@ async function runDeepHealth(): Promise<DeepPayload> {
         ...base.ytdlp,
         extractCheck,
       },
+      ffmpeg: base.ffmpeg,
+      cookiesLoaded: base.cookiesLoaded,
       sources: mergedSources,
       recent: {
         lastServed: telemetry.lastServed,

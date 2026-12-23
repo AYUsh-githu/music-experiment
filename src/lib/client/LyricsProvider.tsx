@@ -25,6 +25,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { usePlayer } from "@/lib/client/PlayerContext";
 import type { LyricLine } from "@/lib/client/lyricsParser";
+import { getApiUrl } from "@/lib/api";
 
 /** Success envelope of GET /api/lyrics — mirrors the route's LyricsResponse. */
 export interface LyricsResponse {
@@ -122,7 +123,7 @@ export function LyricsProvider({ children }: { children: React.ReactNode }) {
 
     (async () => {
       try {
-        const res = await fetch(`/api/lyrics?${params.toString()}`);
+        const res = await fetch(getApiUrl(`/api/lyrics?${params.toString()}`));
         let data: LyricsResponse | null = null;
         try {
           data = (await res.json()) as LyricsResponse;

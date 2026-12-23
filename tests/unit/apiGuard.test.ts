@@ -1,11 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyCorsHeaders,
   classifyApiRateBucket,
   clampNumericParam,
   consumeRateLimit,
   createRateLimiterStore,
   evaluateApiRequest,
+  isAllowedCorsOrigin,
   loadApiGuardConfig,
   parseAuthority,
   parseRequiredTextParam,
@@ -172,6 +174,71 @@ describe("apiGuard Host / Origin / Sec-Fetch-Site validation", () => {
       );
       assert.equal(r.allow, false, `Expected rejected Sec-Fetch-Site=${badSite}`);
     }
+  });
+
+  it("allows split-deployment Vercel -> Render CORS requests and Range headers cleanly", () => {
+    const renderCfg = loadApiGuardConfig({
+      RENDER_EXTERNAL_HOSTNAME: "sonic-backend.onrender.com",
+    });
+
+    assert.equal(isAllowedCorsOrigin("https://music-experiment.vercel.app", renderCfg), true);
+    assert.equal(isAllowedCorsOrigin("http://localhost:3000", renderCfg), true);
+    assert.equal(isAllowedCorsOrigin("https://evil.example", renderCfg), false);
+
+    assert.equal(
+      evaluateApiRequest(
+        {
+          path: "/api/search",
+          host: "sonic-backend.onrender.com",
+          origin: "https://music-experiment.vercel.app",
+          secFetchSite: "cross-site",
+        },
+        renderCfg,
+      ).allow,
+      true,
+    );
+
+    assert.equal(
+      evaluateApiRequest(
+        {
+          path: "/api/proxy",
+          host: "sonic-backend.onrender.com",
+          secFetchSite: "cross-site",
+        },
+        renderCfg,
+      ).allow,
+      true,
+    );
+
+    assert.equal(
+      evaluateApiRequest(
+        {
+          path: "/api/proxy",
+          host: "sonic-backend.onrender.com",
+          origin: "https://evil.example",
+          secFetchSite: "cross-site",
+        },
+        renderCfg,
+      ).allow,
+      false,
+    );
+
+    const headers = new Headers({ "Cross-Origin-Resource-Policy": "same-origin" });
+    applyCorsHeaders(headers, "https://music-experiment.vercel.app", renderCfg, "/api/proxy");
+    assert.equal(headers.get("Access-Control-Allow-Origin"), "https://music-experiment.vercel.app");
+    assert.equal(headers.get("Access-Control-Allow-Methods"), "GET, POST, OPTIONS");
+    assert.equal(headers.get("Access-Control-Allow-Headers"), "Content-Type, Range");
+    assert.equal(
+      headers.get("Access-Control-Expose-Headers"),
+      "Content-Range, Accept-Ranges, Content-Length, Content-Type",
+    );
+    assert.equal(headers.get("Cross-Origin-Resource-Policy"), "cross-origin");
+    assert.equal(headers.get("Vary"), "Origin");
+
+    const proxyNoOrigin = new Headers({ "Cross-Origin-Resource-Policy": "same-origin" });
+    applyCorsHeaders(proxyNoOrigin, null, renderCfg, "/api/proxy");
+    assert.equal(proxyNoOrigin.get("Cross-Origin-Resource-Policy"), "cross-origin");
+    assert.equal(proxyNoOrigin.get("Access-Control-Allow-Origin"), null);
   });
 });
 

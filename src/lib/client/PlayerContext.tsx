@@ -25,6 +25,7 @@ import {
   type ReactNode,
 } from "react";
 import type { RepeatMode, Track, TrackId } from "@/lib/types";
+import { getApiUrl } from "@/lib/api";
 import type { AppSettings } from "./settings";
 import {
   bindPlayHandler,
@@ -353,10 +354,11 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       for (const h of history) if (h?.id) seen.add(h.id);
 
       try {
-        const url =
+        const url = getApiUrl(
           `/api/related?videoId=${encodeURIComponent(ended.videoId)}` +
           `&title=${encodeURIComponent(ended.title)}` +
-          `&artist=${encodeURIComponent(ended.artist)}`;
+          `&artist=${encodeURIComponent(ended.artist)}`,
+        );
         const res = await fetch(url);
         const data: unknown = await res.json();
         if (!res.ok || (data as { ok?: boolean })?.ok !== true) return false;
@@ -636,12 +638,13 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         typeof t.duration === "number" && Number.isFinite(t.duration) && t.duration > 0
           ? `&duration=${Math.round(t.duration)}`
           : "";
-      const url =
+      const url = getApiUrl(
         `/api/stream?videoId=${encodeURIComponent(t.videoId)}` +
         `&title=${encodeURIComponent(t.title)}` +
         `&artist=${encodeURIComponent(t.artist)}` +
         `&quality=${encodeURIComponent(settingsRef.current.quality)}` +
-        durParam;
+        durParam,
+      );
       try {
         const res = await fetch(url, { signal: abortController.signal });
         const data: unknown = await res.json();
@@ -654,8 +657,8 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
           handlePlaybackFailure("resolve", t, res.status);
           return;
         }
-        const streamUrl = (data as { track: Track }).track.streamUrl;
-        if (!streamUrl) {
+        const rawStreamUrl = (data as { track: Track }).track.streamUrl;
+        if (!rawStreamUrl) {
           boundTrackRef.current = null;
           boundAttemptRef.current = -1;
           boundSrcAttrRef.current = null;
@@ -663,6 +666,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
           handlePlaybackFailure("resolve", t);
           return;
         }
+        const streamUrl = getApiUrl(rawStreamUrl);
         audio.src = streamUrl;
         boundTrackRef.current = t;
         boundAttemptRef.current = state.streamAttempt;
@@ -746,18 +750,20 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         nextTrack.duration > 0
           ? `&duration=${Math.round(nextTrack.duration)}`
           : "";
-      const url =
+      const url = getApiUrl(
         `/api/stream?videoId=${encodeURIComponent(nextTrack.videoId)}` +
         `&title=${encodeURIComponent(nextTrack.title)}` +
         `&artist=${encodeURIComponent(nextTrack.artist)}` +
         `&quality=${encodeURIComponent(fetchQuality)}` +
-        durParam;
+        durParam,
+      );
       try {
         const res = await fetch(url);
         const data: unknown = await res.json();
         if (!res.ok || (data as { ok?: boolean })?.ok !== true) return;
-        const streamUrl = (data as { track: Track }).track.streamUrl;
-        if (!streamUrl) return;
+        const rawStreamUrl = (data as { track: Track }).track.streamUrl;
+        if (!rawStreamUrl) return;
+        const streamUrl = getApiUrl(rawStreamUrl);
         if (settingsRef.current.quality !== fetchQuality) return;
         const writeNow = Date.now();
         for (const [id, entry] of prefetchCacheRef.current) {

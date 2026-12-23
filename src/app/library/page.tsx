@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type { SearchResponse, Track } from "@/lib/types";
+import { getApiUrl } from "@/lib/api";
 import {
   getFavorites,
   getHistoryWithTimestamps,
@@ -602,7 +603,7 @@ export default function LibraryPage() {
     setAddTouched(true);
     try {
       const res = await fetch(
-        `/api/search?q=${encodeURIComponent(q)}&limit=6`,
+        getApiUrl(`/api/search?q=${encodeURIComponent(q)}&limit=6`),
         {
           signal: controller.signal,
         },

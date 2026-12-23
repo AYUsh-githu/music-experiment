@@ -21,6 +21,7 @@ import type {
   HealthSourceEntry,
   StreamSourceId,
 } from "@/lib/types";
+import { getApiUrl } from "@/lib/api";
 
 type HealthOk = Extract<HealthResponse, { ok: true }>;
 
@@ -137,7 +138,7 @@ export default function SourceStatusPanel() {
     setError(null);
 
     try {
-      const res = await fetch(deep ? "/api/health?deep=1" : "/api/health", {
+      const res = await fetch(getApiUrl(deep ? "/api/health?deep=1" : "/api/health"), {
         signal: controller.signal,
         cache: "no-store",
       });
@@ -166,7 +167,7 @@ export default function SourceStatusPanel() {
     abortRef.current = controller;
     (async () => {
       try {
-        const res = await fetch("/api/health", {
+        const res = await fetch(getApiUrl("/api/health"), {
           signal: controller.signal,
           cache: "no-store",
         });

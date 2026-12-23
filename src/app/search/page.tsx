@@ -57,6 +57,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SearchResponse, Track } from "@/lib/types";
+import { getApiUrl } from "@/lib/api";
 import EmptyState, { AlertIcon } from "@/components/ui/EmptyState";
 import { TrackRowSkeleton } from "@/components/ui/Skeleton";
 import { useDeferredLoading } from "@/hooks/useDeferredLoading";
@@ -440,7 +441,7 @@ export default function SearchPage() {
         );
 
         const res = await fetch(
-          `/api/search?q=${encodeURIComponent(q)}&limit=20`,
+          getApiUrl(`/api/search?q=${encodeURIComponent(q)}&limit=20`),
           {
             signal: controller.signal,
           },

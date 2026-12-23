@@ -21,6 +21,15 @@ export const API_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "Cross-Origin-Resource-Policy": "same-origin",
 };
 
+export const CORS_ALLOW_METHODS = "GET, POST, OPTIONS";
+export const CORS_ALLOW_HEADERS = "Content-Type, Range";
+export const CORS_EXPOSE_HEADERS = "Content-Range, Accept-Ranges, Content-Length, Content-Type";
+
+const DEFAULT_CORS_ORIGINS = new Set([
+  "https://music-experiment.vercel.app",
+  "http://localhost:3000",
+]);
+
 export interface ParsedAuthority {
   readonly host: string;
   readonly port?: string;
@@ -73,7 +82,7 @@ export function parseAuthority(
   return port !== undefined ? { host, port } : { host };
 }
 
-function normalizeVercelHost(raw: string | undefined): string | undefined {
+function normalizeHostnameEnv(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   let s = raw.trim();
   if (!s) return undefined;
@@ -84,7 +93,8 @@ function normalizeVercelHost(raw: string | undefined): string | undefined {
 }
 
 /** Builds guard configuration from `SONIC_ALLOWED_HOSTS` (comma-separated),
- *  plus Vercel's system hostnames automatically when running on Vercel. */
+ *  plus Vercel's system hostnames when running on Vercel and Render's
+ *  `RENDER_EXTERNAL_HOSTNAME` when running on Render. */
 export function loadApiGuardConfig(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ApiGuardConfig {
@@ -108,9 +118,13 @@ export function loadApiGuardConfig(
     env.VERCEL && env.VERCEL.trim() !== "" && env.VERCEL.trim() !== "0" && env.VERCEL.trim().toLowerCase() !== "false",
   );
   if (isVercel) {
-    addEntry(normalizeVercelHost(env.VERCEL_PROJECT_PRODUCTION_URL));
-    addEntry(normalizeVercelHost(env.VERCEL_URL));
-    addEntry(normalizeVercelHost(env.VERCEL_BRANCH_URL));
+    addEntry(normalizeHostnameEnv(env.VERCEL_PROJECT_PRODUCTION_URL));
+    addEntry(normalizeHostnameEnv(env.VERCEL_URL));
+    addEntry(normalizeHostnameEnv(env.VERCEL_BRANCH_URL));
+  }
+
+  if (env.RENDER_EXTERNAL_HOSTNAME) {
+    addEntry(normalizeHostnameEnv(env.RENDER_EXTERNAL_HOSTNAME));
   }
 
   return { allowedHosts };
@@ -155,10 +169,46 @@ export type ApiRequestDecision =
   | { readonly allow: true }
   | { readonly allow: false; readonly status: 403; readonly code: "FORBIDDEN_ORIGIN" };
 
+/** Parses a strict HTTP(S) `Origin` header (no path, query, fragment, or userinfo). */
+export function parseCanonicalOrigin(raw: string | null | undefined): URL | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "null") return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+/** True when `origin` is a permitted frontend origin for cross-origin API calls. */
+export function isAllowedCorsOrigin(
+  origin: string | null | undefined,
+  config: ApiGuardConfig,
+): boolean {
+  const parsed = parseCanonicalOrigin(origin);
+  if (!parsed) return false;
+  if (DEFAULT_CORS_ORIGINS.has(parsed.origin.toLowerCase())) return true;
+  return isAllowedAuthority(parsed.host, config);
+}
+
 /**
  * Evaluates Host, Origin, and Sec-Fetch-Site headers for browser / DNS-rebinding
- * defense on `/api/*`. Non-browser clients omitting Origin and Sec-Fetch-Site
- * still must send an allowed Host.
+ * defense on `/api/*`. Cross-site calls are allowed only when Origin matches an
+ * explicit CORS-allowed frontend origin, or for `/api/proxy` `<audio>` element
+ * requests that omit `Origin`.
  */
 export function evaluateApiRequest(
   meta: ApiRequestMeta,
@@ -168,33 +218,27 @@ export function evaluateApiRequest(
     return { allow: false, status: 403, code: "FORBIDDEN_ORIGIN" };
   }
 
+  let hasAllowedCorsOrigin = false;
   if (meta.origin !== undefined && meta.origin !== null) {
-    const rawOrigin = meta.origin.trim();
-    if (!rawOrigin || rawOrigin.toLowerCase() === "null") {
+    if (!isAllowedCorsOrigin(meta.origin, config)) {
       return { allow: false, status: 403, code: "FORBIDDEN_ORIGIN" };
     }
-    let parsedOrigin: URL;
-    try {
-      parsedOrigin = new URL(rawOrigin);
-    } catch {
-      return { allow: false, status: 403, code: "FORBIDDEN_ORIGIN" };
-    }
-    if (
-      (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") ||
-      parsedOrigin.username !== "" ||
-      parsedOrigin.password !== "" ||
-      parsedOrigin.pathname !== "/" ||
-      parsedOrigin.search !== "" ||
-      parsedOrigin.hash !== "" ||
-      !isAllowedAuthority(parsedOrigin.host, config)
-    ) {
-      return { allow: false, status: 403, code: "FORBIDDEN_ORIGIN" };
-    }
+    hasAllowedCorsOrigin = true;
   }
 
+  const cleanPath = meta.path.length > 1 ? meta.path.replace(/\/+$/, "") : meta.path;
   if (meta.secFetchSite !== undefined && meta.secFetchSite !== null) {
     const sfs = meta.secFetchSite.trim().toLowerCase();
-    if (sfs !== "" && sfs !== "same-origin" && sfs !== "none") {
+    const isProxyCrossOriginMedia =
+      cleanPath === "/api/proxy" && sfs === "cross-site" && !meta.origin;
+    const isAllowedCrossOriginFetch = sfs === "cross-site" && hasAllowedCorsOrigin;
+    if (
+      sfs !== "" &&
+      sfs !== "same-origin" &&
+      sfs !== "none" &&
+      !isAllowedCrossOriginFetch &&
+      !isProxyCrossOriginMedia
+    ) {
       return { allow: false, status: 403, code: "FORBIDDEN_ORIGIN" };
     }
   }
@@ -310,6 +354,39 @@ export function consumeRateLimit(
 export function applyApiSecurityHeaders(headers: Headers): Headers {
   for (const [key, value] of Object.entries(API_SECURITY_HEADERS)) {
     headers.set(key, value);
+  }
+  return headers;
+}
+
+/**
+ * Attaches CORS and Range headers for allowed cross-origin frontend requests,
+ * and relaxes `Cross-Origin-Resource-Policy` to `cross-origin` for `/api/proxy`
+ * so HTML5 `<audio>` elements can stream and seek from another origin.
+ */
+export function applyCorsHeaders(
+  headers: Headers,
+  origin: string | null | undefined,
+  config: ApiGuardConfig,
+  pathname: string,
+): Headers {
+  const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const isProxy = cleanPath === "/api/proxy";
+  const parsed = parseCanonicalOrigin(origin);
+
+  if (parsed && isAllowedCorsOrigin(origin, config)) {
+    headers.set("Access-Control-Allow-Origin", parsed.origin);
+    headers.set("Access-Control-Allow-Methods", CORS_ALLOW_METHODS);
+    headers.set("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS);
+    headers.set("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS);
+    headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+    const existingVary = headers.get("Vary");
+    if (!existingVary) {
+      headers.set("Vary", "Origin");
+    } else if (!existingVary.split(",").map((s) => s.trim().toLowerCase()).includes("origin")) {
+      headers.set("Vary", `${existingVary}, Origin`);
+    }
+  } else if (isProxy) {
+    headers.set("Cross-Origin-Resource-Policy", "cross-origin");
   }
   return headers;
 }

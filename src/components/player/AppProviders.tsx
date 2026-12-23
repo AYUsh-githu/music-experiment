@@ -22,6 +22,7 @@ import AuroraBackdrop from "@/lib/client/AuroraBackdrop";
 import ScrollReactivity from "@/lib/client/ScrollReactivity";
 import { LyricsProvider } from "@/lib/client/LyricsProvider";
 import { OfflineAlerter } from "@/hooks/useOnlineStatus";
+import { getApiUrl } from "@/lib/api";
 import MiniPlayer from "./MiniPlayer";
 import QueueDrawer from "./QueueDrawer";
 import FullPlayer from "./FullPlayer";
@@ -55,6 +56,12 @@ export default function AppProviders({ children }: { children: ReactNode }) {
     // pattern). setState-in-effect is deliberate here, not a render sync.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setHost(playerPortalHost());
+  }, []);
+
+  // Lightweight, non-blocking wake-up ping so a sleeping Render backend begins
+  // cold-starting as soon as a user opens the site.
+  useEffect(() => {
+    void fetch(getApiUrl("/api/health"), { cache: "no-store" }).catch(() => undefined);
   }, []);
 
   /**

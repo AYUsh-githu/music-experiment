@@ -11,6 +11,7 @@
  */
 import { useEffect, useState } from "react";
 import type { SearchResponse, Track } from "@/lib/types";
+import { getApiUrl } from "@/lib/api";
 
 const CLIENT_TRENDING_TTL_MS = 5 * 60 * 1000;
 
@@ -44,7 +45,7 @@ export async function fetchTrendingShared(
 
   inFlightFetch = (async () => {
     try {
-      const res = await fetch("/api/trending");
+      const res = await fetch(getApiUrl("/api/trending"));
       const data = (await res.json().catch(() => null)) as SearchResponse | null;
       if (res.ok && data?.ok && data.results.length > 0) {
         cachedTracks = data.results;

@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Modal from "@/components/ui/Modal";
 import { usePlayer } from "@/lib/client/PlayerContext";
 import type { Track } from "@/lib/types";
+import { getApiUrl } from "@/lib/api";
 
 /** A single palette row: either a search result or a built-in action. */
 type PaletteItem =
@@ -84,9 +85,12 @@ export default function CommandPalette() {
     const timer = window.setTimeout(async () => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=8`, {
-          signal: controller.signal,
-        });
+        const res = await fetch(
+          getApiUrl(`/api/search?q=${encodeURIComponent(q)}&limit=8`),
+          {
+            signal: controller.signal,
+          },
+        );
         const data = (await res.json().catch(() => null)) as SearchResponse | null;
         if (controller.signal.aborted) return;
         if (res.ok && data?.ok && Array.isArray(data.results)) {

@@ -12,6 +12,7 @@
  * React per frame.
  */
 import { useSyncExternalStore } from "react";
+import { getApiBase } from "@/lib/api";
 
 const AUDIO_SELECTOR = "audio[data-sonic-audio]";
 const SPECTRUM_BARS = 24;
@@ -98,7 +99,18 @@ export async function toggleAudioVisuals(): Promise<boolean> {
   if (!mediaUrl) return false;
   try {
     const streamUrl = new URL(mediaUrl, window.location.href);
-    if (streamUrl.origin !== window.location.origin || !streamUrl.pathname.startsWith("/api/proxy")) {
+    const apiBase = getApiBase();
+    let apiOrigin = window.location.origin;
+    if (apiBase) {
+      try {
+        apiOrigin = new URL(apiBase).origin;
+      } catch {
+        apiOrigin = window.location.origin;
+      }
+    }
+    const allowedOrigin =
+      streamUrl.origin === window.location.origin || streamUrl.origin === apiOrigin;
+    if (!allowedOrigin || !streamUrl.pathname.startsWith("/api/proxy")) {
       return false;
     }
   } catch {

@@ -69,6 +69,36 @@ export interface RunYtDlpOptions {
 const DEFAULT_TIMEOUT_MS = 60_000;
 const FLOOR_BUFFER = 8 * 1024 * 1024; // 8 MiB floor: dump-single-json is large.
 const DEFAULT_JS_RUNTIME = "node";
+export const YTDLP_COOKIES_PATH = "/tmp/cookies.txt";
+const FFMPEG_BIN_CACHE_KEY = "__sonic_ffmpeg_bin_available_v1__";
+
+/**
+ * Checks whether the optional runtime cookie file (`/tmp/cookies.txt`, decoded
+ * from `YT_COOKIES_B64` at container startup) exists. Never reads contents.
+ */
+export function isCookiesFileLoaded(): boolean {
+  try {
+    return (
+      fs.existsSync(/* turbopackIgnore: true */ YTDLP_COOKIES_PATH) &&
+      fs.statSync(/* turbopackIgnore: true */ YTDLP_COOKIES_PATH).isFile()
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks once (cached on `globalThis`) whether `ffmpeg` is available on `PATH`.
+ */
+export function isFfmpegAvailable(): boolean {
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g[FFMPEG_BIN_CACHE_KEY] === "boolean") {
+    return g[FFMPEG_BIN_CACHE_KEY] as boolean;
+  }
+  const available = findExecutableOnPath("ffmpeg");
+  g[FFMPEG_BIN_CACHE_KEY] = available;
+  return available;
+}
 
 /**
  * Returns the configured yt-dlp JS runtime selector (`YTDLP_JS_RUNTIMES`),
@@ -92,17 +122,24 @@ export function getConfiguredJsRuntime(): string {
  */
 export function getBaseYtDlpArgs(): string[] {
   const configured = getConfiguredJsRuntime();
-  if (configured.toLowerCase() === "none") {
-    return ["--no-js-runtimes"];
-  }
-  const runtimes = configured
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (runtimes.length === 0) return ["--no-js-runtimes"];
   const flags: string[] = [];
-  for (const rt of runtimes) {
-    flags.push("--js-runtimes", rt);
+  if (configured.toLowerCase() === "none") {
+    flags.push("--no-js-runtimes");
+  } else {
+    const runtimes = configured
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (runtimes.length === 0) {
+      flags.push("--no-js-runtimes");
+    } else {
+      for (const rt of runtimes) {
+        flags.push("--js-runtimes", rt);
+      }
+    }
+  }
+  if (isCookiesFileLoaded()) {
+    flags.push("--cookies", YTDLP_COOKIES_PATH);
   }
   return flags;
 }
