@@ -88,21 +88,41 @@ const SESSION_CLIENT = ClientType.WEB;
  * `'TVHTML5'` literally would fail youtubei.js's `SUPPORTED_CLIENTS` check and
  * throw ("Invalid client") — never use the NAME here.
  */
-export type StreamClient = "ANDROID_VR" | "ANDROID" | "IOS" | "MWEB" | "TV" | "WEB";
+export type StreamClient =
+  | "ANDROID_VR"
+  | "TV"
+  | "TV_SIMPLY"
+  | "WEB_EMBEDDED"
+  | "VISIONOS"
+  | "ANDROID"
+  | "IOS"
+  | "MWEB"
+  | "WEB";
+
 export const streamClients: readonly StreamClient[] = [
   "ANDROID_VR",
+  "TV",
+  "TV_SIMPLY",
+  "WEB_EMBEDDED",
+  "VISIONOS",
   "ANDROID",
   "IOS",
   "MWEB",
-  "TV",
   "WEB",
 ];
 
-/** Default primary mobile fallback client list for fresh-visitorData retries. */
+/** Major attempt groups preserving strict 1→9 order; each group gets fresh visitorData. */
+export const STREAM_CLIENT_GROUPS: readonly (readonly StreamClient[])[] = [
+  ["ANDROID_VR", "TV", "TV_SIMPLY"],
+  ["WEB_EMBEDDED", "VISIONOS"],
+  ["ANDROID", "IOS", "MWEB", "WEB"],
+];
+
+/** Default primary fallback client list used for optional safe proxy attempts. */
 export const RETRY_STREAM_CLIENTS: readonly StreamClient[] = [
   "ANDROID_VR",
-  "ANDROID",
-  "IOS",
+  "TV",
+  "WEB_EMBEDDED",
 ];
 
 /**
@@ -162,11 +182,12 @@ function generateFreshVisitorData(): string {
  */
 export function buildInnertubeCreateOptions(
   env: Readonly<Record<string, string | undefined>> = process.env,
-  opts?: { forceFreshVisitorData?: boolean },
+  opts?: { forceFreshVisitorData?: boolean; fetch?: typeof fetch },
 ): {
   client_type: ClientType;
   cookie?: string;
   visitor_data?: string;
+  fetch?: typeof fetch;
 } {
   const cookie = env.YTM_COOKIE?.trim();
   const envVisitorData = env.YTM_VISITOR_DATA?.trim();
@@ -179,6 +200,7 @@ export function buildInnertubeCreateOptions(
     // Optional PO-Token / auth helpers; strictly optional for keyless use.
     ...(cookie ? { cookie } : {}),
     ...(visitorData ? { visitor_data: visitorData } : {}),
+    ...(opts?.fetch ? { fetch: opts.fetch } : {}),
   };
 }
 
@@ -229,10 +251,15 @@ export function getInnertube(): Promise<InnertubeType> {
  * promoting it on caller request). Useful when YouTube bot-checks a stale
  * visitor token on serverless IPs.
  */
-export async function createFreshVisitorInnertube(): Promise<InnertubeType> {
+export async function createFreshVisitorInnertube(opts?: {
+  fetch?: typeof fetch;
+}): Promise<InnertubeType> {
   configureYoutubeLogLevel();
   return Innertube.create(
-    buildInnertubeCreateOptions(process.env, { forceFreshVisitorData: true }),
+    buildInnertubeCreateOptions(process.env, {
+      forceFreshVisitorData: true,
+      ...(opts?.fetch ? { fetch: opts.fetch } : {}),
+    }),
   );
 }
 
@@ -256,8 +283,8 @@ export interface StreamingInfo {
   };
   streaming_data?: {
     hls_manifest_url?: string;
-    formats?: Array<{ has_audio?: boolean; url?: string }>;
-    adaptive_formats?: Array<{ has_audio?: boolean; url?: string }>;
+    formats?: Array<{ has_audio?: boolean; url?: string; signature_cipher?: string; signatureCipher?: string }>;
+    adaptive_formats?: Array<{ has_audio?: boolean; url?: string; signature_cipher?: string; signatureCipher?: string }>;
   };
   /**
    * Format selector (youtubei.js `chooseFormat`). Typed to the subset of
@@ -293,9 +320,26 @@ function hasUsableAudioUrl(info: StreamingInfo): boolean {
 
 export interface StreamingFormatAttempt {
   info: StreamingInfo | null;
+  hls: { playlistUrl: string; format: string } | null;
   client: StreamClient | null;
   clientErrors: string[];
   primaryKind: YoutubeFailureKind;
+}
+
+function hasOnlySignatureCipher(info: StreamingInfo): boolean {
+  const all = info.streaming_data
+    ? [
+        ...(info.streaming_data.formats ?? []),
+        ...(info.streaming_data.adaptive_formats ?? []),
+      ]
+    : [];
+  const audioFormats = all.filter((f) => f.has_audio);
+  if (audioFormats.length === 0) return false;
+  return audioFormats.every(
+    (f) =>
+      !(typeof f.url === "string" && f.url.startsWith("https://")) &&
+      Boolean(f.signature_cipher || f.signatureCipher),
+  );
 }
 
 function summarizePlayabilityFailure(info: StreamingInfo): {
@@ -305,16 +349,62 @@ function summarizePlayabilityFailure(info: StreamingInfo): {
   const status = info.playability_status?.status ?? "";
   const reason = info.playability_status?.reason ?? "";
   const combined = [status, reason].filter(Boolean).join(": ");
-  if (combined) {
+  if (combined && status !== "OK") {
     return { kind: classifyYoutubeError(combined), detail: combined.slice(0, 80) };
+  }
+  if (hasOnlySignatureCipher(info)) {
+    return { kind: "empty_formats", detail: "signature_cipher_only" };
   }
   return { kind: "empty_formats", detail: "no_usable_audio_url" };
 }
 
+async function extractHlsFromManifestUrl(
+  hlsUrl: string,
+  quality: "best" | "low",
+  fetchFn: typeof fetch = fetch,
+): Promise<HlsAudioAttempt> {
+  const res = await fetchFn(hlsUrl, { signal: AbortSignal.timeout(6_000) });
+  if (!res.ok) {
+    const kind = res.status === 403 ? "http_403" : classifyYoutubeError(`HTTP ${res.status}`);
+    return {
+      hit: null,
+      kind,
+      detail: `VISIONOS:http_${res.status}`,
+    };
+  }
+  const master = await res.text();
+
+  let uri234: string | null = null;
+  let uri233: string | null = null;
+  let fallbackUri: string | null = null;
+
+  for (const line of master.split(/\r?\n/)) {
+    if (!line.startsWith("#EXT-X-MEDIA:") || !line.includes("TYPE=AUDIO")) continue;
+    const uriMatch = /URI="([^"]+)"/.exec(line);
+    if (!uriMatch?.[1]?.startsWith("https://")) continue;
+    const uri = uriMatch[1];
+    if (!fallbackUri) fallbackUri = uri;
+    if (line.includes('GROUP-ID="234"')) uri234 = uri;
+    else if (line.includes('GROUP-ID="233"')) uri233 = uri;
+  }
+
+  const chosen =
+    quality === "low"
+      ? (uri233 ?? uri234 ?? fallbackUri)
+      : (uri234 ?? uri233 ?? fallbackUri);
+
+  if (!chosen) {
+    return { hit: null, kind: "empty_formats", detail: "VISIONOS:no_hls_audio" };
+  }
+  return { hit: { playlistUrl: chosen, format: "audio/aac" } };
+}
+
 /**
- * Iterates the CLIENT MATRIX (`ANDROID_VR` → `ANDROID` → `IOS` → `MWEB` → `TV` → `WEB`),
- * calling `getBasicInfo(videoId, { client })` per client, and records exact failure
- * kinds per client so callers can expose real diagnostic info in `attempts`.
+ * Iterates the CLIENT MATRIX in strict caller-provided order (defaulting to
+ * `ANDROID_VR` → `TV` → `TV_SIMPLY` → `WEB_EMBEDDED` → `VISIONOS` → `ANDROID` →
+ * `IOS` → `MWEB` → `WEB`). Prefers direct HTTPS audio `url` formats over
+ * signatureCipher-only responses; supports HLS audio playlists when `VISIONOS`
+ * is reached in its slot.
  */
 export async function tryGetStreamingFormats(
   videoId: string,
@@ -322,11 +412,14 @@ export async function tryGetStreamingFormats(
     clients?: readonly StreamClient[];
     innertube?: InnertubeType;
     perClientTimeoutMs?: number;
+    quality?: "best" | "low";
+    fetchFn?: typeof fetch;
   },
 ): Promise<StreamingFormatAttempt> {
   const yt = opts?.innertube ?? (await getInnertube());
   const clients = opts?.clients ?? streamClients;
-  const perClientTimeoutMs = opts?.perClientTimeoutMs ?? 6_000;
+  const perClientTimeoutMs = opts?.perClientTimeoutMs ?? 5_000;
+  const quality = opts?.quality ?? "best";
   const clientErrors: string[] = [];
   const kindCounts = new Map<YoutubeFailureKind, number>();
 
@@ -347,14 +440,38 @@ export async function tryGetStreamingFormats(
         }),
       ])) as unknown as StreamingInfo;
 
+      // Prefer direct HTTPS audio URLs whenever available.
       if (hasUsableAudioUrl(info)) {
         return {
           info,
+          hls: null,
           client,
           clientErrors,
           primaryKind: "STREAM_UNAVAILABLE",
         };
       }
+
+      // VISIONOS exposes full-length HLS audio playlists when direct URLs are absent.
+      if (client === "VISIONOS") {
+        const hlsUrl = info.streaming_data?.hls_manifest_url;
+        if (typeof hlsUrl === "string" && hlsUrl.startsWith("https://")) {
+          const hlsAttempt = await extractHlsFromManifestUrl(hlsUrl, quality, opts?.fetchFn);
+          if (hlsAttempt.hit) {
+            return {
+              info: null,
+              hls: hlsAttempt.hit,
+              client,
+              clientErrors,
+              primaryKind: "STREAM_UNAVAILABLE",
+            };
+          }
+          const hKind = hlsAttempt.kind ?? "empty_formats";
+          bumpKind(hKind);
+          clientErrors.push(hlsAttempt.detail ?? `VISIONOS:${hKind}`);
+          continue;
+        }
+      }
+
       const fail = summarizePlayabilityFailure(info);
       bumpKind(fail.kind);
       clientErrors.push(`${client}:${fail.kind}`);
@@ -368,7 +485,6 @@ export async function tryGetStreamingFormats(
     }
   }
 
-  // Pick the most informative systemic kind over generic fallback.
   const priorityOrder: YoutubeFailureKind[] = [
     "bot_check",
     "po_token",
@@ -381,7 +497,7 @@ export async function tryGetStreamingFormats(
   const primaryKind =
     priorityOrder.find((k) => (kindCounts.get(k) ?? 0) > 0) ?? "STREAM_UNAVAILABLE";
 
-  return { info: null, client: null, clientErrors, primaryKind };
+  return { info: null, hls: null, client: null, clientErrors, primaryKind };
 }
 
 export interface HlsAudioAttempt {

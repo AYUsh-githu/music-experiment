@@ -17,11 +17,16 @@ import {
   promoteInnertubeSession,
   RETRY_STREAM_CLIENTS,
   STREAM_CLIENT,
-  tryGetHlsAudioUrl,
+  STREAM_CLIENT_GROUPS,
   tryGetStreamingFormats,
   type StreamingInfo,
   type YoutubeFailureKind,
 } from "@/lib/server/innertube";
+import {
+  createProxyTunnelFetch,
+  getYoutubeSafeProxies,
+  YT_SAFE_PROXY_TIMEOUT_MS,
+} from "@/lib/server/ytSafeProxy";
 import { healthCache } from "@/lib/server/cache";
 import { buildProxyUrl, mimeOf } from "@/lib/server/http";
 import {
@@ -198,6 +203,10 @@ export class YouTubeSource implements MusicSource {
   async getStream(id: string, opts?: StreamQualityOpts): Promise<StreamResult> {
     const quality = opts?.quality ?? "best";
     const diagnostics: string[] = [];
+    const kindCounts = new Map<YoutubeFailureKind, number>();
+    const bumpKind = (k: YoutubeFailureKind) => {
+      kindCounts.set(k, (kindCounts.get(k) ?? 0) + 1);
+    };
 
     const selectDirectFormat = (info: StreamingInfo): StreamResult | null => {
       let chosen: { url?: string } | undefined;
@@ -221,84 +230,133 @@ export class YouTubeSource implements MusicSource {
       return { url: buildProxyUrl(chosen.url, mime), format: mime, expiresSec: 6 * 3600 };
     };
 
+    const pickPrimaryKind = (): YoutubeFailureKind => {
+      const priorityOrder: YoutubeFailureKind[] = [
+        "bot_check",
+        "po_token",
+        "http_403",
+        "timeout",
+        "video_unavailable",
+        "empty_formats",
+        "STREAM_UNAVAILABLE",
+      ];
+      return (
+        priorityOrder.find((k) => (kindCounts.get(k) ?? 0) > 0) ?? "STREAM_UNAVAILABLE"
+      );
+    };
+
+    const pinnedVisitorData = Boolean(process.env.YTM_VISITOR_DATA?.trim());
+
     try {
-      // 1) Try VISIONOS HLS audio playlist (`234`/`233`).
-      const hls = await withTimeout(
-        tryGetHlsAudioUrl(id, quality),
-        10_000,
-        "YouTube HLS getInfo timed out",
-      );
-      if (hls.hit) {
-        return {
-          url: buildProxyUrl(hls.hit.playlistUrl, hls.hit.format),
-          format: hls.hit.format,
-          expiresSec: 6 * 3600,
-        };
-      }
-      if (hls.detail) diagnostics.push(hls.detail);
+      // 1) Walk all 9 clients in strict priority order across 3 major groups:
+      //    Group 1: ANDROID_VR -> TV -> TV_SIMPLY (shared session)
+      //    Group 2: WEB_EMBEDDED -> VISIONOS     (fresh visitorData when unpinned)
+      //    Group 3: ANDROID -> IOS -> MWEB -> WEB (fresh visitorData when unpinned)
+      for (let groupIdx = 0; groupIdx < STREAM_CLIENT_GROUPS.length; groupIdx += 1) {
+        const groupClients = STREAM_CLIENT_GROUPS[groupIdx];
+        const useFresh = groupIdx > 0 && !pinnedVisitorData;
 
-      // 2) Walk direct-format matrix (`ANDROID_VR` → `ANDROID` → `IOS` → `MWEB` → `TV` → `WEB`).
-      const matrix = await withTimeout(
-        tryGetStreamingFormats(id),
-        18_000,
-        "YouTube getInfo timed out",
-      );
-      if (matrix.info) {
-        const picked = selectDirectFormat(matrix.info);
-        if (picked) return picked;
-        diagnostics.push(`${matrix.client ?? "direct"}:empty_formats`);
-      } else {
-        diagnostics.push(...matrix.clientErrors);
-      }
-
-      let primaryKind: YoutubeFailureKind = matrix.info
-        ? "empty_formats"
-        : matrix.primaryKind;
-
-      // 3) If blocked/empty and visitorData isn't pinned by env, mint one fresh
-      //    visitorData session and retry the top mobile clients once.
-      const retryableWithFreshVisitor =
-        !process.env.YTM_VISITOR_DATA?.trim() &&
-        (primaryKind === "bot_check" ||
-          primaryKind === "po_token" ||
-          primaryKind === "http_403" ||
-          primaryKind === "empty_formats");
-
-      if (retryableWithFreshVisitor) {
+        let ytSession;
         try {
-          const freshYt = await withTimeout(
-            createFreshVisitorInnertube(),
-            10_000,
-            "YouTube fresh visitor init timed out",
-          );
-          const retry = await withTimeout(
-            tryGetStreamingFormats(id, {
-              clients: RETRY_STREAM_CLIENTS,
-              innertube: freshYt,
-              perClientTimeoutMs: 6_000,
-            }),
-            15_000,
-            "YouTube fresh visitor retry timed out",
-          );
-          if (retry.info) {
-            const picked = selectDirectFormat(retry.info);
-            if (picked) {
-              promoteInnertubeSession(freshYt);
-              return picked;
-            }
+          ytSession = useFresh
+            ? await withTimeout(
+                createFreshVisitorInnertube(),
+                8_000,
+                "YouTube fresh visitor init timed out",
+              )
+            : await withTimeout(getInnertube(), 8_000, "YouTube init timed out");
+        } catch (initErr) {
+          const msg = initErr instanceof Error ? initErr.message : String(initErr ?? "");
+          const k = classifyYoutubeError(msg);
+          bumpKind(k);
+          diagnostics.push(`g${groupIdx + 1}_init:${k}`);
+          continue;
+        }
+
+        const attempt = await withTimeout(
+          tryGetStreamingFormats(id, {
+            clients: groupClients,
+            innertube: ytSession,
+            perClientTimeoutMs: 5_000,
+            quality,
+          }),
+          15_000,
+          `YouTube group ${groupIdx + 1} timed out`,
+        );
+
+        if (attempt.hls) {
+          if (useFresh) promoteInnertubeSession(ytSession);
+          return {
+            url: buildProxyUrl(attempt.hls.playlistUrl, attempt.hls.format),
+            format: attempt.hls.format,
+            expiresSec: 6 * 3600,
+          };
+        }
+
+        if (attempt.info) {
+          const picked = selectDirectFormat(attempt.info);
+          if (picked) {
+            if (useFresh) promoteInnertubeSession(ytSession);
+            return picked;
           }
-          if (retry.clientErrors.length > 0) {
-            diagnostics.push(`fresh_vd[${retry.clientErrors.join(",")}]`);
+          bumpKind("empty_formats");
+          diagnostics.push(`${attempt.client ?? "direct"}:empty_formats`);
+        } else {
+          if (attempt.clientErrors.length > 0) {
+            diagnostics.push(...attempt.clientErrors);
           }
-          if (retry.primaryKind !== "STREAM_UNAVAILABLE") {
-            primaryKind = retry.primaryKind;
-          }
-        } catch (retryErr) {
-          const rMsg = retryErr instanceof Error ? retryErr.message : String(retryErr ?? "");
-          diagnostics.push(`fresh_vd:${classifyYoutubeError(rMsg)}`);
+          bumpKind(attempt.primaryKind);
         }
       }
 
+      // 2) Optional explicit safe proxy layer (ONLY when YT_SAFE_PROXIES is configured).
+      //    If unset/empty, this block is skipped completely (pure direct client behaviour).
+      const safeProxies = getYoutubeSafeProxies();
+      if (safeProxies.length > 0) {
+        for (const proxy of safeProxies) {
+          const proxiedFetch = createProxyTunnelFetch(proxy, YT_SAFE_PROXY_TIMEOUT_MS);
+          console.info(`[youtube] trying safe proxy ${proxy.label} for id=${id}`);
+          try {
+            const proxyYt = await withTimeout(
+              createFreshVisitorInnertube({ fetch: proxiedFetch }),
+              YT_SAFE_PROXY_TIMEOUT_MS + 1_000,
+              "YouTube proxy init timed out",
+            );
+            const proxyAttempt = await withTimeout(
+              tryGetStreamingFormats(id, {
+                clients: RETRY_STREAM_CLIENTS,
+                innertube: proxyYt,
+                perClientTimeoutMs: YT_SAFE_PROXY_TIMEOUT_MS,
+                quality,
+                fetchFn: proxiedFetch,
+              }),
+              YT_SAFE_PROXY_TIMEOUT_MS * RETRY_STREAM_CLIENTS.length,
+              "YouTube proxy extract timed out",
+            );
+            if (proxyAttempt.hls) {
+              console.info(`[youtube] safe proxy succeeded: ${proxy.label}`);
+              return {
+                url: buildProxyUrl(proxyAttempt.hls.playlistUrl, proxyAttempt.hls.format),
+                format: proxyAttempt.hls.format,
+                expiresSec: 6 * 3600,
+              };
+            }
+            if (proxyAttempt.info) {
+              const picked = selectDirectFormat(proxyAttempt.info);
+              if (picked) {
+                console.info(`[youtube] safe proxy succeeded: ${proxy.label}`);
+                return picked;
+              }
+            }
+            diagnostics.push(`proxy(${proxy.label}):${proxyAttempt.primaryKind}`);
+          } catch (proxyErr) {
+            const msg = proxyErr instanceof Error ? proxyErr.message : String(proxyErr ?? "");
+            diagnostics.push(`proxy(${proxy.label}):${classifyYoutubeError(msg)}`);
+          }
+        }
+      }
+
+      const primaryKind = pickPrimaryKind();
       const detail =
         diagnostics.length > 0
           ? diagnostics.join("; ").slice(0, 190)

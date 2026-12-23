@@ -13,6 +13,7 @@ import {
   buildInnertubeCreateOptions,
   classifyYoutubeError,
   RETRY_STREAM_CLIENTS,
+  STREAM_CLIENT_GROUPS,
   streamClients,
 } from "@/lib/server/innertube";
 import { loadApiGuardConfig, isAllowedAuthority } from "@/lib/server/apiGuard";
@@ -74,10 +75,23 @@ describe("stream strategy & YouTube circuit breaker", () => {
     assert.equal(getYoutubeCircuitRemainingMs(t0 + YT_BREAKER_COOLDOWN_MS + 200), 0);
   });
 
-  it("prioritizes ANDROID_VR -> ANDROID -> IOS -> WEB, classifies errors, and mints fresh visitorData", () => {
-    assert.deepEqual(streamClients.slice(0, 3), ["ANDROID_VR", "ANDROID", "IOS"]);
-    assert.equal(streamClients[streamClients.length - 1], "WEB");
-    assert.deepEqual(RETRY_STREAM_CLIENTS, ["ANDROID_VR", "ANDROID", "IOS"]);
+  it("enforces strict 9-client order across 3 major groups, classifies errors, and mints fresh visitorData", () => {
+    assert.deepEqual(streamClients, [
+      "ANDROID_VR",
+      "TV",
+      "TV_SIMPLY",
+      "WEB_EMBEDDED",
+      "VISIONOS",
+      "ANDROID",
+      "IOS",
+      "MWEB",
+      "WEB",
+    ]);
+    assert.deepEqual(
+      STREAM_CLIENT_GROUPS.flat(),
+      streamClients,
+    );
+    assert.deepEqual(RETRY_STREAM_CLIENTS, ["ANDROID_VR", "TV", "WEB_EMBEDDED"]);
 
     assert.equal(classifyYoutubeError("Sign in to confirm you're not a bot"), "bot_check");
     assert.equal(classifyYoutubeError("LOGIN_REQUIRED: Please sign in"), "bot_check");
