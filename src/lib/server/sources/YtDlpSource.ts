@@ -72,24 +72,15 @@ const ITAG_MIME_MAP: Record<string, string> = {
   "251": MIME_WEBM,
 };
 
-/** Best-tier format selector (unchanged default). */
-export const YTDLP_FORMAT_BEST = "bestaudio/best";
+/** Best-tier format selector: strictly audio-only (never muxed video). */
+export const YTDLP_FORMAT_BEST = "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio";
 
 /**
- * Low-tier ("Data saver") format selector: smallest direct HTTPS audio format,
- * falling back cleanly if no low progressive format is available.
- *
- * Empirical evidence (`bin\yt-dlp.exe -F` & `-g` across 5 varied videos:
- * jNQXAC9IVRw, dQw4w9WgXcQ, kJQP7kiw5Fk, fJ9rUzIMcZQ, 4NRXx6U8ABQ):
- *   - Every tested video lists progressive m3u8 audio (itags 233/234) alongside
- *     direct HTTPS audio streams (itags 139 m4a ~49k, 249/250 webm ~47-68k,
- *     140 m4a ~130k, 251 webm ~106-133k).
- *   - Restricting `[protocol=https]` skips m3u8/DASH manifest URLs (unplayable as
- *     direct byte-ranged audio in `<audio>`) and consistently selects direct HTTPS
- *     itag 139 (`mime=audio/mp4`) across all 5 test videos.
+ * Low-tier ("Data saver") format selector: smallest direct HTTPS audio-only
+ * format, falling back to audio-only m4a/webm (never muxed video).
  */
 export const YTDLP_FORMAT_LOW =
-  "worstaudio[protocol=https]/bestaudio[protocol=https]/best[protocol=https]/bestaudio/best";
+  "worstaudio[protocol=https]/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio";
 
 /**
  * Derives an audio/* MIME type from a resolved googlevideo URL:
@@ -747,7 +738,7 @@ export class YtDlpSource {
     const spawn = await this.run(
       [
         "-f",
-        "bestaudio/best",
+        YTDLP_FORMAT_BEST,
         "-g",
         `${YT_WATCH_PREFIX}jNQXAC9IVRw`,
         "--skip-download",

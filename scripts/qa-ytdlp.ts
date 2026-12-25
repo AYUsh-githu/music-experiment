@@ -80,8 +80,8 @@ check("inferAudioMimeFromUrl falls back cleanly to audio/webm on unknown or malf
   assert.equal(inferAudioMimeFromUrl("not-a-url"), "audio/webm");
 });
 
-check("YTDLP_FORMAT_LOW restricts progressive selectors by protocol=https", () => {
-  assert.equal(YTDLP_FORMAT_BEST, "bestaudio/best");
+check("YTDLP format selectors prefer lean audio-only formats", () => {
+  assert.equal(YTDLP_FORMAT_BEST, "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio");
   assert.ok(YTDLP_FORMAT_LOW.startsWith("worstaudio[protocol=https]"));
 });
 

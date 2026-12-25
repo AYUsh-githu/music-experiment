@@ -28,19 +28,21 @@ import {
   type ValidatedRedirectResult,
 } from "@/lib/server/proxyFetch";
 
-/** Non-browser UA so origin servers don't block on anti-bot heuristics. */
-const PROXY_UA = "Mozilla/5.0";
+/** Clean browser UA so upstream CDNs treat requests as standard audio playback. */
+const PROXY_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /** Default timeout waiting for origin response headers (overridable via
  *  PROXY_HEADER_TIMEOUT_MS for tests). Cleared as soon as headers arrive so
  *  long-running streams are never cut mid-playback. */
 const DEFAULT_HEADER_TIMEOUT_MS = 20_000;
 
-/** Max per-request upstream byte range for *.googlevideo.com.
- *  WHY: googlevideo returns HTTP 403 for open-ended (`bytes=0-`), missing-Range,
- *  and full-file ranges on mobile client URLs (IOS / ANDROID_VR), while bounded
- *  ranges <= ~1 MiB return 206 cleanly. */
-const GOOG_CHUNK_BYTES = 512 * 1024;
+/** Max per-request byte range for chunked audio streaming (1.5 MiB).
+ *  WHY: googlevideo returns HTTP 403 or throttles open-ended (`bytes=0-`),
+ *  missing-Range, and long-lived full-file requests. Returning bounded 1.5 MiB
+ *  `206 Partial Content` slices eliminates 1-2s stuttering and lets HTML5
+ *  <audio> seek and pipeline requests natively. */
+const PROXY_CHUNK_BYTES = Math.floor(1.5 * 1024 * 1024);
 const HLS_SEGMENT_BODY_TIMEOUT_MS = 20_000;
 
 interface ParsedByteRange {
@@ -207,25 +209,22 @@ export async function GET(request: NextRequest): Promise<Response> {
   const url = validateProxyUrl(originUrl, policy);
   if (!url) return forbid();
 
-  // Forward the client's range verbatim (null → no range). Some proxies need an
-  // explicit bytes-from-0 for the first chunk even when the client omitted a
-  // range, but we respect the plan: pass exactly what the client sent.
   const incomingRange = request.headers.get("range");
   const isGoogleVideo = url.hostname.endsWith(".googlevideo.com");
   const parsedRange = parseByteRange(incomingRange);
-  const needsChunkedGoogleVideo =
-    isGoogleVideo &&
-    (incomingRange === null ||
-      (parsedRange !== null &&
-        (parsedRange.end === undefined || parsedRange.end - parsedRange.start + 1 > GOOG_CHUNK_BYTES)));
+  const needsChunkedRange =
+    (isGoogleVideo && incomingRange === null) ||
+    (parsedRange !== null &&
+      (parsedRange.end === undefined ||
+        parsedRange.end - parsedRange.start + 1 > PROXY_CHUNK_BYTES));
 
   const reqStart = parsedRange ? parsedRange.start : 0;
   const reqEndMax = parsedRange?.end;
-  const firstUpstreamRange = needsChunkedGoogleVideo
+  const firstUpstreamRange = needsChunkedRange
     ? `bytes=${reqStart}-${
         reqEndMax !== undefined
-          ? Math.min(reqEndMax, reqStart + GOOG_CHUNK_BYTES - 1)
-          : reqStart + GOOG_CHUNK_BYTES - 1
+          ? Math.min(reqEndMax, reqStart + PROXY_CHUNK_BYTES - 1)
+          : reqStart + PROXY_CHUNK_BYTES - 1
       }`
     : incomingRange;
 
@@ -536,7 +535,6 @@ export async function GET(request: NextRequest): Promise<Response> {
       return toFailedResponse(originFetch, "upstream 502");
     }
     const origin = originFetch.response;
-    const effectiveOriginUrl = originFetch.finalUrl;
 
     // A 204/HEAD-style empty body can't stream audio — treat as failure rather
     // than piping an empty stream to a confused player.
@@ -559,122 +557,43 @@ export async function GET(request: NextRequest): Promise<Response> {
     }
 
     const firstRangeMeta = parseContentRange(origin.headers.get("content-range"));
-    const canChainGoogleChunks =
-      needsChunkedGoogleVideo &&
+    const returnBounded206 =
+      needsChunkedRange &&
       origin.status === 206 &&
       firstRangeMeta !== null &&
       firstRangeMeta.total > 0;
 
-    if (canChainGoogleChunks && firstRangeMeta) {
-      const totalSize = firstRangeMeta.total;
-      const finalEnd =
-        reqEndMax !== undefined ? Math.min(reqEndMax, totalSize - 1) : totalSize - 1;
-      const responseStatus = incomingRange !== null ? 206 : 200;
-
-      const headers = new Headers();
-      headers.set("Content-Type", origin.headers.get("content-type") ?? mime);
-      headers.set("Accept-Ranges", "bytes");
-      if (responseStatus === 206) {
-        headers.set("Content-Range", `bytes ${reqStart}-${finalEnd}/${totalSize}`);
-        headers.set("Content-Length", String(Math.max(0, finalEnd - reqStart + 1)));
-      } else {
-        headers.set("Content-Length", String(totalSize));
-      }
-      headers.set("Cache-Control", "no-store");
-
-      let currentReader: ReadableStreamDefaultReader<Uint8Array> | null = origin.body.getReader();
-      let nextOffset = firstRangeMeta.end + 1;
-
-      const stream = new ReadableStream<Uint8Array>({
-        async pull(ctrl) {
-          try {
-            while (true) {
-              if (currentReader) {
-                const { done, value } = await currentReader.read();
-                if (!done) {
-                  ctrl.enqueue(value);
-                  return;
-                }
-                currentReader = null;
-              }
-
-              if (nextOffset > finalEnd) {
-                cleanupListeners();
-                ctrl.close();
-                return;
-              }
-
-              const chunkEnd = Math.min(finalEnd, nextOffset + GOOG_CHUNK_BYTES - 1);
-              const chunkFetch = await fetchWithValidatedRedirects(
-                effectiveOriginUrl,
-                {
-                  headers: {
-                    Range: `bytes=${nextOffset}-${chunkEnd}`,
-                    "User-Agent": PROXY_UA,
-                  },
-                },
-                policy,
-                {
-                  outerSignal: controller.signal,
-                  attemptTimeoutMs: DEFAULT_ATTEMPT_TIMEOUT_MS,
-                },
-              );
-              if (!chunkFetch.ok) {
-                throw new Error(`Chunk redirect rejected or failed (${chunkFetch.status})`);
-              }
-              const nextRes = chunkFetch.response;
-
-              if (!nextRes.ok || !nextRes.body) {
-                throw new Error(`Chunk fetch failed with status ${nextRes.status}`);
-              }
-              const chunkMeta = parseContentRange(nextRes.headers.get("content-range"));
-              nextOffset = chunkMeta ? chunkMeta.end + 1 : chunkEnd + 1;
-              currentReader = nextRes.body.getReader();
-            }
-          } catch (err) {
-            cleanupListeners();
-            if (clientAborted) {
-              try {
-                ctrl.close();
-              } catch {
-                // stream already closed
-              }
-            } else {
-              evictCacheTag("chunked stream error");
-              ctrl.error(err);
-            }
-          }
-        },
-        cancel(reason) {
-          clientAborted = true;
-          cleanupListeners();
-          controller.abort();
-          return currentReader ? currentReader.cancel(reason).catch(() => undefined) : Promise.resolve();
-        },
-      });
-
-      return new Response(stream, { status: responseStatus, headers });
-    }
-
-    // Copy the origin's key headers so the <audio> element can seek. Prefer the
-    // origin's Content-Type; fall back to the mime param the source supplied.
+    // Copy the origin's key headers so the <audio> element can seek. For
+    // clamped open-ended / missing-Range requests that got a 206 back, emit a
+    // single bounded 206 chunk capped at totalSize - 1 so YouTube's CDN never
+    // throttles a long-lived single request and seeking cancels cleanly.
     const headers = new Headers();
     headers.set("Content-Type", origin.headers.get("content-type") ?? mime);
-    if (origin.headers.has("content-range")) {
-      headers.set("Content-Range", origin.headers.get("content-range") as string);
-    }
-    if (origin.headers.has("accept-ranges")) {
-      headers.set("Accept-Ranges", origin.headers.get("accept-ranges") as string);
-    }
-    if (origin.headers.has("content-length")) {
-      headers.set("Content-Length", origin.headers.get("content-length") as string);
+    let responseStatus = origin.status;
+    if (returnBounded206 && firstRangeMeta) {
+      const clampedStart = firstRangeMeta.start;
+      const clampedEnd = Math.min(firstRangeMeta.end, firstRangeMeta.total - 1);
+      responseStatus = 206;
+      headers.set("Content-Range", `bytes ${clampedStart}-${clampedEnd}/${firstRangeMeta.total}`);
+      headers.set("Accept-Ranges", "bytes");
+      headers.set("Content-Length", String(Math.max(0, clampedEnd - clampedStart + 1)));
+    } else {
+      if (origin.headers.has("content-range")) {
+        headers.set("Content-Range", origin.headers.get("content-range") as string);
+      }
+      if (origin.headers.has("accept-ranges")) {
+        headers.set("Accept-Ranges", origin.headers.get("accept-ranges") as string);
+      }
+      if (origin.headers.has("content-length")) {
+        headers.set("Content-Length", origin.headers.get("content-length") as string);
+      }
     }
     // Tell the browser not to cache proxied audio — stream URLs are short-lived
     // and re-resolved each play, so a stale cached 206 would corrupt playback.
     headers.set("Cache-Control", "no-store");
 
     // Pipe chunks without buffering and forward client cancellation to the
-    // origin fetch controller so disconnects release the upstream socket.
+    // origin fetch controller so disconnects/seeks release the upstream socket.
     const reader = origin.body.getReader();
     const stream = new ReadableStream<Uint8Array>({
       async pull(ctrl) {
@@ -707,9 +626,9 @@ export async function GET(request: NextRequest): Promise<Response> {
       },
     });
 
-    // Pass the origin status through (usually 206 Partial Content) and stream
-    // the body directly — never buffer it into memory (plan §3.2).
-    return new Response(stream, { status: origin.status, headers });
+    // Pass the status through (bounded 206 Partial Content for chunked audio)
+    // and stream the body directly — never buffer it into memory (plan §3.2).
+    return new Response(stream, { status: responseStatus, headers });
   } catch (err) {
     cleanupListeners();
     if (clientAborted || request.signal.aborted) {

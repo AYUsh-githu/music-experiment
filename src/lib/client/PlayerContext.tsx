@@ -480,7 +480,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
 
       if (decision === "retry") {
         bypassPrefetchTrackIdRef.current = failedTrack.id;
-        if (pos > 2) {
+        // Preserve mid-track playback position (including seeks past 1s) so
+        // in-place recovery resumes at the user's timestamp instead of 0:00.
+        if (pos > 1) {
           resumePositionRef.current = { trackId: failedTrack.id, seconds: pos };
         }
         pendingRecoveryTimerRef.current = window.setTimeout(() => {
@@ -545,6 +547,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   // from "deferred track loaded while paused (must stay unbound until play)".
   const boundTrackRef = useRef<Track | null>(null);
   const boundAttemptRef = useRef<number>(-1);
+  // Monotonic session token incremented on every bind/unbind/resolution so a
+  // late async /api/stream response can never reset an actively playing track.
+  const playSessionIdRef = useRef<number>(0);
   // Prevents the mount-time persist effect from overwriting localStorage before
   // restore has run (and under Strict Mode double-effects).
   const persistReadyRef = useRef(false);
@@ -558,6 +563,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     if (!audio) return;
 
     const unbindAudio = () => {
+      playSessionIdRef.current += 1;
       activeBindTokenRef.current += 1;
       boundSrcAttrRef.current = null;
       if (audio.hasAttribute("src")) {
@@ -572,8 +578,13 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
 
     const t = state.loadedTrack;
     if (!t) {
+      resumePositionRef.current = null;
       unbindAudio();
       return;
+    }
+
+    if (resumePositionRef.current && resumePositionRef.current.trackId !== t.id) {
+      resumePositionRef.current = null;
     }
 
     const alreadyBound =
@@ -581,8 +592,22 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       boundAttemptRef.current === state.streamAttempt &&
       audio.hasAttribute("src");
 
-    // Pause / resume of an already-bound track does not re-resolve or unbind.
-    if (alreadyBound) return;
+    // Never reassign audio.src when this exact track ID is already actively
+    // playing — stops duplicate effects/object references from resetting audio
+    // back to 0:00 ~2s into playback.
+    const isSameTrackActivelyPlaying =
+      boundTrackRef.current?.id === t.id &&
+      !audio.paused &&
+      !audio.error &&
+      audio.currentTime > 0.5 &&
+      audio.hasAttribute("src");
+
+    if (alreadyBound || isSameTrackActivelyPlaying) {
+      boundTrackRef.current = t;
+      boundAttemptRef.current = state.streamAttempt;
+      streamLoadingRef.current = false;
+      return;
+    }
 
     // Loaded without play intent (e.g. queue restore or paused remove): keep
     // <audio> unbound so a later play starts THIS track instead of a stale src,
@@ -605,6 +630,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       if (!isFresh) {
         prefetchDoneRef.current.delete(t.id);
       } else {
+        playSessionIdRef.current += 1;
         audio.src = cached.url;
         boundTrackRef.current = t;
         boundAttemptRef.current = state.streamAttempt;
@@ -627,6 +653,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
 
     // Mark a stream resolution in-flight so the play/pause effect doesn't start
     // the STALE currently-bound src during the load gap (see streamLoadingRef).
+    const sessionId = ++playSessionIdRef.current;
     streamLoadingRef.current = true;
     let cancelled = false;
     const abortController = new AbortController();
@@ -648,7 +675,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       try {
         const res = await fetch(url, { signal: abortController.signal });
         const data: unknown = await res.json();
-        if (cancelled) return;
+        if (cancelled || playSessionIdRef.current !== sessionId) return;
         if (!res.ok || (data as { ok?: boolean })?.ok !== true) {
           boundTrackRef.current = null;
           boundAttemptRef.current = -1;
@@ -664,6 +691,17 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
           boundSrcAttrRef.current = null;
           activeBindTokenRef.current += 1;
           handlePlaybackFailure("resolve", t);
+          return;
+        }
+        // Final session & active-playback guard immediately before mutating audio.src.
+        if (
+          playSessionIdRef.current !== sessionId ||
+          (boundTrackRef.current?.id === t.id &&
+            !audio.paused &&
+            !audio.error &&
+            audio.currentTime > 0.5 &&
+            audio.hasAttribute("src"))
+        ) {
           return;
         }
         const streamUrl = getApiUrl(rawStreamUrl);
@@ -687,14 +725,22 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         // event; an autoplay-block rejection on reload restore is expected.
         if (stateRef.current.playing) void audio.play().catch(() => undefined);
       } catch (err) {
-        if (cancelled || (err as { name?: string })?.name === "AbortError") return;
+        if (
+          cancelled ||
+          playSessionIdRef.current !== sessionId ||
+          (err as { name?: string })?.name === "AbortError"
+        ) {
+          return;
+        }
         boundTrackRef.current = null;
         boundAttemptRef.current = -1;
         boundSrcAttrRef.current = null;
         activeBindTokenRef.current += 1;
         handlePlaybackFailure("resolve", t);
       } finally {
-        if (!cancelled) streamLoadingRef.current = false;
+        if (!cancelled && playSessionIdRef.current === sessionId) {
+          streamLoadingRef.current = false;
+        }
       }
     })();
 
@@ -894,6 +940,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       if (target > 0) {
         audio.currentTime = target;
         setProgress(target);
+      }
+      if (stateRef.current.playing && audio.paused) {
+        void audio.play().catch(() => undefined);
       }
     };
     const onDurationChange = () => {

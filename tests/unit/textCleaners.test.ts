@@ -1,6 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cleanArtist, cleanTitle, cleanTrackQuery, parseTrackQuery } from "@/lib/server/text";
+import {
+  cleanArtist,
+  cleanTitle,
+  cleanTrackQuery,
+  parseTrackQuery,
+  parseYouTubeMetadata,
+} from "@/lib/server/text";
+import {
+  buildLyricsQuery,
+  pickClosestDurationLyricsCandidate,
+} from "@/lib/server/lyricsMatch";
 import {
   durationToleranceSec,
   normalizeMatchArtist,
@@ -20,6 +30,9 @@ describe("text cleaners & match normalizers", () => {
       ["Hotel California [Live]", "Hotel California [Live]"],
       ["Song Name (Official Video) [Live]", "Song Name [Live]"],
       ["Alakaa Lona (Tamil) Video Song | Dhanush | Sai Pallavi", "Alakaa Lona"],
+      ["Queen - Bohemian Rhapsody (Official Video Remastered)", "Queen - Bohemian Rhapsody"],
+      ["Naatu Naatu Full Video Song (Telugu) | RRR", "Naatu Naatu"],
+      ["Full Video: Naatu Naatu Song (Telugu) | RRR Songs | NTR,Ram Charan", "Naatu Naatu"],
       ["Track (Part 2) Radio Mix", "Track (Part 2) Radio Mix"],
       ["   Plain Song   ", "Plain Song"],
       ["", ""],
@@ -27,6 +40,66 @@ describe("text cleaners & match normalizers", () => {
     for (const [input, expected] of cases) {
       assert.equal(cleanTitle(input), expected, `cleanTitle(${JSON.stringify(input)})`);
     }
+  });
+
+  it("parseYouTubeMetadata never overwrites the song title with the channel/label name", () => {
+    assert.deepEqual(
+      parseYouTubeMetadata(
+        "Queen - Bohemian Rhapsody (Official Video Remastered)",
+        "Queen Official",
+      ),
+      { title: "Bohemian Rhapsody", artist: "Queen" },
+    );
+
+    assert.deepEqual(
+      parseYouTubeMetadata(
+        "Kesariya - Brahmāstra | Ranbir Kapoor | Alia Bhatt | Pritam | Arijit Singh",
+        "Sony Music India",
+      ),
+      { title: "Kesariya", artist: "Sony Music India" },
+    );
+
+    assert.deepEqual(
+      parseYouTubeMetadata(
+        "Naatu Naatu Full Video Song (Telugu) | RRR",
+        "T-Series Telugu",
+      ),
+      { title: "Naatu Naatu", artist: "T-Series Telugu" },
+    );
+
+    assert.deepEqual(
+      parseYouTubeMetadata(
+        "Full Video: Naatu Naatu Song (Telugu) | RRR Songs | NTR,Ram Charan | MM Keeravaani | SS Rajamouli",
+        "T-Series Telugu",
+      ),
+      { title: "Naatu Naatu", artist: "T-Series Telugu" },
+    );
+
+    // Hans Zimmer - Time (Official Audio) produces clean query for Saavn/iTunes
+    const timeParsed = parseTrackQuery({
+      title: "Hans Zimmer - Time (Official Audio)",
+      artist: "Hans Zimmer",
+    });
+    assert.equal(timeParsed.coreTitle, "Time");
+    assert.equal(timeParsed.query, "Time Hans Zimmer");
+
+    // Lyrics query keeps Kesariya as title (never flips to artist="Kesariya", title="Brahmāstra")
+    const kesariyaLyrics = buildLyricsQuery(
+      "Kesariya - Brahmāstra | Ranbir Kapoor | Alia Bhatt | Pritam | Arijit Singh",
+      "Sony Music India",
+      undefined,
+      173,
+    );
+    assert.equal(kesariyaLyrics.title, "Kesariya");
+
+    // Title-only fallback picks closest duration match and ignores unrelated/remix hits
+    const picked = pickClosestDurationLyricsCandidate(kesariyaLyrics, [
+      { trackName: "Kesariya (Club Remix)", artistName: "DJ", duration: 174, plainLyrics: "r" },
+      { trackName: "Kesariya", artistName: "Pritam, Arijit Singh", duration: 268, plainLyrics: "long" },
+      { trackName: "Kesariya", artistName: "Pritam, Arijit Singh", duration: 175, plainLyrics: "short" },
+    ]);
+    assert.ok(picked);
+    assert.equal(picked.duration, 175);
   });
 
   it("parseTrackQuery and scoreCandidate handle real-world Vercel log cases", () => {

@@ -1,26 +1,41 @@
 /**
- * Shared title/artist cleaning helpers used by the streaming-fallback chain
- * and lyrics lookup.
+ * Shared title/artist cleaning helpers used by the streaming-fallback chain,
+ * YouTube metadata normalization, and lyrics lookup.
  *
  * Strips benign YouTube marketing clutter (pipe suffixes, "(Official Lyric Video)",
- * "Video Song", trailing language tags, quotes) while PRESERVING real version
- * qualifiers (Live, Acoustic, Strings, Remix, Slowed, Reverb, Instrumental, Cover).
+ * "(Official Video Remastered)", "Full Video:", "Video Song", trailing language
+ * tags, quotes) while PRESERVING real version qualifiers (Live, Acoustic, Strings,
+ * Remix, Slowed, Reverb, Instrumental, Cover).
  */
 
 /** Pipe-delimited YouTube channel/movie/label suffixes (e.g. "| Dhanush | Sai Pallavi"). */
 const PIPE_TAIL_RE = /\s+\|.*$/;
 
+/** Leading YouTube wrapper prefixes (e.g. "Full Video:", "Lyrical Video:", "Official Video:"). */
+const LEADING_WRAPPER_PREFIX_RE =
+  /^\s*(?:full\s+(?:video|audio)\s*(?:song)?|lyrical\s+(?:video|audio)?|video\s+song|audio\s+song|official\s+(?:music\s+|lyric(?:s)?\s+)?(?:video|audio|visualizer)|music\s+video|lyric(?:s)?\s+video)\s*[:\-–—]\s*/i;
+
 /** Benign parenthesized/bracketed YouTube wrapper tags (never strips Remix/Live/Acoustic/etc.). */
 const WRAPPER_TAG_RE =
-  /\s*[\(\[](?:\s*(?:official\s*(?:music\s*|lyric(?:s)?\s*)?(?:video|audio|visualizer|mv)|lyric(?:s)?\s*video|music\s*video|lyrics?|visualizer|audio|video\s*song|full\s*(?:video\s*)?song|hd|4k|uhd|hq|mv|m\/v|explicit|clean(?:\s*version)?|color\s*coded)\s*)[\)\]]\s*/gi;
+  /\s*[\(\[](?:\s*(?:official\s*(?:music\s*|lyric(?:s)?\s*)?(?:video|audio|visualizer|mv)(?:\s*(?:remaster(?:ed)?|hd|4k|8k|uhd|hq))*|lyric(?:s)?\s*video|lyrical(?:\s*video)?|music\s*video|lyrics?|visualizer|audio|video\s*song|full\s*(?:video\s*)?song|remaster(?:ed)?|hd|4k|8k|uhd|hq|mv|m\/v|explicit|clean(?:\s*version)?|color\s*coded)\s*)[\)\]]\s*/gi;
 
 /** Trailing bare YouTube wrapper phrases (e.g. "Video Song", "Full Video Song", "Official Video"). */
 const BARE_WRAPPER_TAIL_RE =
-  /\s+(?:official\s+(?:music\s+|lyric(?:s)?\s+)?(?:video|audio|visualizer)|full\s+(?:video\s+|audio\s+)?song|video\s+song|lyric(?:s)?\s+video|music\s+video|audio\s+song)\s*$/i;
+  /\s+(?:official\s+(?:music\s+|lyric(?:s)?\s+)?(?:video|audio|visualizer)|full\s+(?:video\s+|audio\s+)?song|video\s+song|lyric(?:s)?\s+video|music\s+video|audio\s+song|lyrical\s+video)\s*$/i;
 
 /** Trailing language tags in parens (e.g. "(Tamil)", "(Hindi)", "(Telugu)"). */
 const TRAILING_LANG_TAG_RE =
   /\s*\(\s*(?:tamil|hindi|telugu|malayalam|kannada|punjabi|bengali|marathi|english|spanish|korean|japanese|french|german|arabic)\s*\)\s*$/i;
+
+/** Trailing bare "Song" only safe to remove when a wrapper prefix or language tag was stripped. */
+const TRAILING_BARE_SONG_RE = /\s+song\s*$/i;
+
+/** Generic channel/label suffixes stripped when comparing a title prefix to a channel name. */
+const CHANNEL_TOPIC_RE = /\s*-\s*topic$/i;
+const CHANNEL_VEVO_RE = /(?:\s+|(?<=[a-z0-9]))vevo$/i;
+const CHANNEL_SUFFIX_RE = /\s+(?:official|uploads|channel)$/i;
+const CHANNEL_LABEL_RE =
+  /\b(?:sony\s*music|t-?series|zee\s*music|yrf|yash\s*raj|tips\s*(?:official|music)?|saregama|aditya\s*music|lahari\s*music|think\s*music|junglee\s*music|times\s*music|speed\s*records|universal\s*music|warner\s*music|atlantic\s*records|republic\s*records|columbia\s*records|interscope|vevo|topic|records|recordings|uploads|channel|music\s+india|music\s+telugu|music\s+tamil)\b/i;
 
 /** Version qualifiers that fundamentally distinguish a non-studio/derivative recording. */
 const NON_ORIGINAL_VERSION_RE =
@@ -28,6 +43,10 @@ const NON_ORIGINAL_VERSION_RE =
 
 /** Multi-artist delimiter pattern for splitting collaboration strings. */
 const ARTIST_SPLIT_RE = /\s*(?:,|&|\/|\bx\b|\b×\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b)\s*/i;
+
+/** Benign single-token pipe tails that are NOT film/actor credits (e.g. "| 4K"). */
+const BENIGN_PIPE_SEGMENT_RE =
+  /^(?:4k|8k|hd|uhd|hq|full\s*song|official\s*(?:video|audio|music\s*video)|lyric(?:s|al)?|audio|video|remastered|clean|explicit)$/i;
 
 /** Surrounding straight or curly quotes around a core title (e.g. `'Ethereal'`). */
 function stripSurroundingQuotes(s: string): string {
@@ -45,6 +64,54 @@ function stripSurroundingQuotes(s: string): string {
     }
   }
   return trimmed;
+}
+
+/** True when a YouTube title contains meaningful pipe-delimited film/credit tails. */
+export function hasMeaningfulPipeCredits(rawTitle: string): boolean {
+  const parts = (rawTitle ?? "").split("|").slice(1);
+  let meaningful = 0;
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (!BENIGN_PIPE_SEGMENT_RE.test(trimmed)) meaningful += 1;
+  }
+  return meaningful >= 2;
+}
+
+/** Normalizes a YouTube channel display name for display/comparison (never empties it). */
+export function stripYouTubeChannelNoise(rawChannel: string): string {
+  const original = (rawChannel ?? "").replace(/\s+/g, " ").trim();
+  if (!original) return "";
+  let cleaned = original.replace(CHANNEL_TOPIC_RE, "").trim();
+  cleaned = cleaned.replace(CHANNEL_VEVO_RE, "").trim();
+  cleaned = cleaned.replace(CHANNEL_SUFFIX_RE, "").trim();
+  cleaned = cleaned.replace(/(?<=[a-z0-9])(?:Official|Channel|Uploads)$/, "").trim();
+  return cleaned || original;
+}
+
+/** True when a channel name looks like a record label / aggregator rather than an artist. */
+export function isYouTubeLabelChannel(rawChannel: string): boolean {
+  return CHANNEL_LABEL_RE.test((rawChannel ?? "").trim());
+}
+
+function artistComparable(s: string): string {
+  return stripYouTubeChannelNoise(cleanArtist(s))
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+function namesMatchChannel(candidate: string, channel: string): boolean {
+  const ca = artistComparable(candidate);
+  const ch = artistComparable(channel);
+  if (!ca || !ch) return false;
+  if (ca === ch) return true;
+  if (ca.length >= 4 && ch.length >= 4 && (ch.includes(ca) || ca.includes(ch))) {
+    // Guard against matching a huge label string to an unrelated tiny token.
+    return Math.min(ca.length, ch.length) / Math.max(ca.length, ch.length) >= 0.6;
+  }
+  return false;
 }
 
 /**
@@ -79,15 +146,22 @@ export function hasVersionQualifier(rawTitle: string): boolean {
 export function cleanTitle(title: string): string {
   let t = (title ?? "").trim();
   t = t.replace(PIPE_TAIL_RE, "").trim();
+  const hadLeadingPrefix = LEADING_WRAPPER_PREFIX_RE.test(t);
+  if (hadLeadingPrefix) {
+    t = t.replace(LEADING_WRAPPER_PREFIX_RE, "").trim();
+  }
+  let strippedLangOrWrapper = hadLeadingPrefix;
   for (let i = 0; i < 4; i++) {
-    const next = t
-      .replace(WRAPPER_TAG_RE, " ")
-      .replace(BARE_WRAPPER_TAIL_RE, "")
-      .replace(TRAILING_LANG_TAG_RE, "")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (next === t) break;
-    t = next;
+    const prev = t;
+    const afterTags = t.replace(WRAPPER_TAG_RE, " ");
+    const afterBare = afterTags.replace(BARE_WRAPPER_TAIL_RE, "");
+    const afterLang = afterBare.replace(TRAILING_LANG_TAG_RE, "");
+    if (afterLang !== afterBare) strippedLangOrWrapper = true;
+    t = afterLang.replace(/\s+/g, " ").trim();
+    if (t === prev) break;
+  }
+  if (strippedLangOrWrapper && hadLeadingPrefix) {
+    t = t.replace(TRAILING_BARE_SONG_RE, "").trim();
   }
   return stripSurroundingQuotes(t);
 }
@@ -100,6 +174,76 @@ const FEAT_PATTERN = /\s+(?:ft\.?|feat\.?|featuring)\s+.+$/i;
  */
 export function cleanArtist(artist: string): string {
   return (artist ?? "").trim().replace(FEAT_PATTERN, "").trim();
+}
+
+export interface ParsedYouTubeMetadata {
+  title: string;
+  artist: string;
+}
+
+/**
+ * Normalizes a raw YouTube video title + channel/uploader name into display
+ * `{ title, artist }` pairs.
+ *
+ * Guarantees:
+ *  - Channel/label names (Sony Music India, T-Series, Queen Official, VEVO,
+ *    Topic) NEVER overwrite the song title.
+ *  - If `"A - B"` has `A` matching the channel/artist, `B` is the song title.
+ *  - If `"A - B"` appears with film/credit pipe tails (`| Ranbir | Pritam | Arijit`)
+ *    and neither matches the channel, `A` is kept as the song title.
+ *  - Whenever uncertain, returns the cleaned original title unchanged rather
+ *    than substituting the channel name.
+ */
+export function parseYouTubeMetadata(
+  rawTitle: string,
+  rawChannel: string,
+): ParsedYouTubeMetadata {
+  const safeRawTitle = (rawTitle ?? "").replace(/\s+/g, " ").trim();
+  const cleanChannel = stripYouTubeChannelNoise(rawChannel);
+  const artist = cleanChannel || "Unknown";
+
+  if (!safeRawTitle) {
+    return { title: "", artist };
+  }
+
+  let title = cleanTitle(safeRawTitle);
+  const hasCreditPipes = hasMeaningfulPipeCredits(safeRawTitle);
+
+  const dashMatch = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (dashMatch) {
+    const left = stripSurroundingQuotes(dashMatch[1].trim());
+    const right = stripSurroundingQuotes(dashMatch[2].trim());
+    if (left && right) {
+      const leftMatchesChannel = namesMatchChannel(left, artist);
+      const rightMatchesChannel = namesMatchChannel(right, artist);
+      const leftIsCollab = splitArtists(left).length > 1;
+
+      if (leftMatchesChannel && !rightMatchesChannel) {
+        title = right;
+      } else if (rightMatchesChannel && !leftMatchesChannel) {
+        title = left;
+      } else if (leftIsCollab) {
+        title = right;
+      } else if (hasCreditPipes && !isYouTubeLabelChannel(left)) {
+        // Indian cinema pattern: "Kesariya - Brahmāstra | Actor | Composer | Singer"
+        title = left;
+      }
+    }
+  }
+
+  title = stripSurroundingQuotes(title).trim();
+
+  // Safety net: never allow the channel/uploader name to overwrite the song title
+  // when the raw title had more substance than just the channel name.
+  if (!title || (namesMatchChannel(title, rawChannel) && !namesMatchChannel(safeRawTitle, rawChannel))) {
+    const fallbackCleaned = cleanTitle(safeRawTitle);
+    title =
+      fallbackCleaned && !namesMatchChannel(fallbackCleaned, rawChannel)
+        ? fallbackCleaned
+        : safeRawTitle;
+  }
+
+  return { title, artist };
 }
 
 export interface ParsedTrackQuery {
@@ -124,12 +268,13 @@ export function parseTrackQuery(track: {
   const rawTitle = track.title ?? "";
   const rawArtist = track.artist ?? "";
   const versionQualified = hasVersionQualifier(rawTitle);
+  const hasCreditPipes = hasMeaningfulPipeCredits(rawTitle);
 
   let title = cleanTitle(rawTitle);
-  const artistFromField = cleanArtist(rawArtist);
+  const artistFromField = stripYouTubeChannelNoise(cleanArtist(rawArtist));
   let artists = splitArtists(artistFromField);
 
-  // Detect embedded "Artist - Title" pattern inside the cleaned title.
+  // Detect embedded "Artist - Title" or "Title - Movie" pattern inside the cleaned title.
   const dashMatch = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
   if (dashMatch) {
     const left = stripSurroundingQuotes(dashMatch[1].trim());
@@ -137,13 +282,8 @@ export function parseTrackQuery(track: {
     if (left && right) {
       const leftArtists = splitArtists(left);
       const rightArtists = splitArtists(right);
-      const fieldArtistsLower = new Set(artists.map((a) => a.toLowerCase()));
-      const leftMatchesField = leftArtists.some((a) =>
-        fieldArtistsLower.has(a.toLowerCase()),
-      );
-      const rightMatchesField = rightArtists.some((a) =>
-        fieldArtistsLower.has(a.toLowerCase()),
-      );
+      const leftMatchesField = leftArtists.some((a) => namesMatchChannel(a, artistFromField));
+      const rightMatchesField = rightArtists.some((a) => namesMatchChannel(a, artistFromField));
 
       if (leftMatchesField && !rightMatchesField) {
         title = right;
@@ -154,6 +294,9 @@ export function parseTrackQuery(track: {
       } else if (!artistFromField || leftArtists.length > 1) {
         title = right;
         artists = splitArtists(`${left}, ${artistFromField}`);
+      } else if (hasCreditPipes) {
+        // Film/credit title pattern (e.g. "Kesariya - Brahmāstra | ..."): keep left as song title.
+        title = left;
       }
     }
   }
@@ -169,9 +312,10 @@ export function parseTrackQuery(track: {
     artistFromField && artistFromField.toLowerCase() !== queryArtist.toLowerCase()
       ? artistFromField
       : artists[1] ?? "";
-  const candidateFallback = rawFallbackArtist
-    ? `${title} ${rawFallbackArtist}`.trim()
-    : title.trim();
+  const candidateFallback =
+    rawFallbackArtist && !isYouTubeLabelChannel(rawFallbackArtist)
+      ? `${title} ${rawFallbackArtist}`.trim()
+      : title.trim();
   const fallbackQuery =
     !versionQualified && candidateFallback && candidateFallback.toLowerCase() !== query.toLowerCase()
       ? candidateFallback

@@ -80,9 +80,7 @@ export class iTunesSource implements MusicSource {
       title: track.title ?? "",
       artist: track.artist ?? "",
     });
-    const cleanQuery = parsed.query;
-    const fallbackQuery = `${track.title ?? ""} ${track.artist ?? ""}`.trim();
-    const query = cleanQuery || fallbackQuery;
+    const query = parsed.query || parsed.coreTitle;
     if (!query) {
       const err: ServiceError = {
         ok: false,
@@ -152,6 +150,14 @@ export class iTunesSource implements MusicSource {
       try {
         await fetchJson(
           "https://itunes.apple.com/search?term=test&media=music&entity=song&limit=1",
+          {
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              Accept: "application/json",
+            },
+          },
+          9_000,
         );
         return true;
       } catch {
@@ -178,7 +184,13 @@ export class iTunesSource implements MusicSource {
  */
 export async function enrichFromItunes(track: Track): Promise<Track> {
   try {
-    const term = encodeURIComponent(`${track.title} ${track.artist}`);
+    const parsed = parseTrackQuery({
+      title: track.title ?? "",
+      artist: track.artist ?? "",
+    });
+    const q = parsed.query || `${track.title} ${track.artist}`.trim();
+    if (!q) return track;
+    const term = encodeURIComponent(q);
     const url = `https://itunes.apple.com/search?term=${term}&media=music&entity=song&limit=1`;
     // Throttled + cached + 429-aware: the shared iTunes fan-out guard (see throttle.ts).
     const data = await itunesFetchJson<ItunesSearchResponse>(url);

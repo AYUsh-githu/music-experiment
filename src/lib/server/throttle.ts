@@ -32,8 +32,13 @@ const CONCURRENCY = 2;
 const TTL_MS = 60 * 60 * 1000;
 /** Upper bound on how long we'll wait out a Retry-After — never stall a slow path. */
 const MAX_RETRY_WAIT_MS = 2_000;
-/** Serverless-friendly timeout: a hanging iTunes call must not hold a semaphore slot. */
-const TIMEOUT_MS = 6_500;
+/** Timeout tuned to 9s so cloud/Akamai latency doesn't trip premature network errors. */
+const TIMEOUT_MS = 9_000;
+const ITUNES_HEADERS: Readonly<Record<string, string>> = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  Accept: "application/json",
+};
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -195,7 +200,10 @@ async function fetchWithRetry(url: string): Promise<unknown> {
  */
 async function rawFetch(url: string, startMs: number): Promise<Response> {
   try {
-    return await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return await fetch(url, {
+      headers: ITUNES_HEADERS,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
   } catch (err) {
     const e = err as { name?: unknown; code?: unknown; message?: unknown; cause?: { code?: unknown } };
     const name = typeof e?.name === "string" ? e.name : "Error";

@@ -140,6 +140,10 @@ export function getBaseYtDlpArgs(): string[] {
   }
   if (isCookiesFileLoaded()) {
     flags.push("--cookies", YTDLP_COOKIES_PATH);
+  } else {
+    // When running keyless without cookies (e.g. cloud Docker IPs), prefer the
+    // android client with web fallback to reduce bot-check failures.
+    flags.push("--extractor-args", "youtube:player_client=android,web");
   }
   return flags;
 }

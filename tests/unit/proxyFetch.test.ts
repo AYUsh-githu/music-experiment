@@ -342,4 +342,71 @@ describe("proxyFetch", () => {
       streamCache.delete(cacheKey);
     }
   });
+
+  it("clamps open-ended Range: bytes=0- requests to 1.5 MiB 206 Partial Content chunks", async () => {
+    const prevOrigins = process.env.SONIC_PROXY_TEST_ORIGINS;
+    const prevFetch = globalThis.fetch;
+    process.env.SONIC_PROXY_TEST_ORIGINS = "127.0.0.1:4198";
+
+    const totalSize = 5 * 1024 * 1024;
+    const chunkSize = Math.floor(1.5 * 1024 * 1024);
+    const seenRanges: string[] = [];
+
+    globalThis.fetch = (async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      const range = headers.get("range") ?? "";
+      seenRanges.push(range);
+      const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+      assert.ok(m, `Expected bounded upstream range, got "${range}"`);
+      const start = Number(m[1]);
+      const end = Math.min(Number(m[2]), totalSize - 1);
+      const len = end - start + 1;
+      return new Response(new Uint8Array(Math.min(len, 16)), {
+        status: 206,
+        headers: {
+          "Content-Type": "audio/mp4",
+          "Content-Range": `bytes ${start}-${end}/${totalSize}`,
+          "Accept-Ranges": "bytes",
+          "Content-Length": String(len),
+        },
+      });
+    }) as typeof fetch;
+
+    try {
+      const baseReq =
+        "http://127.0.0.1:3000/api/proxy" +
+        `?host=${encodeURIComponent("http://127.0.0.1:4198")}` +
+        `&path=${encodeURIComponent("/videoplayback")}` +
+        "&params=" +
+        `&mime=${encodeURIComponent("audio/mp4")}`;
+
+      const res1 = await GET(
+        new NextRequest(baseReq, { headers: { Range: "bytes=0-" } }),
+      );
+      assert.equal(res1.status, 206);
+      assert.equal(res1.headers.get("content-range"), `bytes 0-${chunkSize - 1}/${totalSize}`);
+      assert.equal(res1.headers.get("accept-ranges"), "bytes");
+      assert.equal(res1.headers.get("content-length"), String(chunkSize));
+      assert.equal(res1.headers.get("content-type"), "audio/mp4");
+      assert.equal(seenRanges[0], `bytes=0-${chunkSize - 1}`);
+
+      const nearEndStart = 5_000_000;
+      const res2 = await GET(
+        new NextRequest(baseReq, { headers: { Range: `bytes=${nearEndStart}-` } }),
+      );
+      assert.equal(res2.status, 206);
+      assert.equal(
+        res2.headers.get("content-range"),
+        `bytes ${nearEndStart}-${totalSize - 1}/${totalSize}`,
+      );
+      assert.equal(
+        res2.headers.get("content-length"),
+        String(totalSize - nearEndStart),
+      );
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevOrigins === undefined) delete process.env.SONIC_PROXY_TEST_ORIGINS;
+      else process.env.SONIC_PROXY_TEST_ORIGINS = prevOrigins;
+    }
+  });
 });

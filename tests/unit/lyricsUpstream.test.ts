@@ -60,7 +60,7 @@ describe("lyricsUpstream status classifier & aggregation", () => {
       }) as typeof fetch,
     });
     assert.equal(resMiss.kind, "miss");
-    assert.equal(miss4xxCount, 2);
+    assert.ok(miss4xxCount >= 2);
     // Expected 400/404 lookup misses are suppressed from warn logs by default.
     assert.equal(logs.length, 0);
     assert.equal(

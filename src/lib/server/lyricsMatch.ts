@@ -5,11 +5,19 @@
  * Kept framework- and I/O-free so scripts/qa-lyrics.ts can test every path
  * offline with deterministic fixture candidates.
  */
-import { cleanArtist, cleanTitle } from "@/lib/server/text";
 import {
+  cleanArtist,
+  cleanTitle,
+  hasMeaningfulPipeCredits,
+  isYouTubeLabelChannel,
+} from "@/lib/server/text";
+import {
+  MIN_TITLE_SIMILARITY,
+  durationToleranceSec,
   normalizeMatchArtist,
   normalizeMatchTitle,
   scoreCandidate,
+  tokenSimilarity,
   type MatchCandidateInput,
   type MatchDecision,
 } from "@/lib/server/match";
@@ -131,8 +139,10 @@ export function buildLyricsQuery(
   let title = cleanLyricsTitleText(rawTitle);
   let artist = artistBase;
   const album = (rawAlbum || "").normalize("NFKC").replace(/\s+/g, " ").trim();
+  const hasCreditPipes = hasMeaningfulPipeCredits(rawTitle);
+  const channelIsLabel = isYouTubeLabelChannel(rawArtist);
 
-  // Handle "Artist - Title" or "Title - Artist" separators cleanly.
+  // Handle "Artist - Title" or "Title - Movie/Artist" separators cleanly.
   const dashMatch = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
   if (dashMatch) {
     const left = dashMatch[1].trim().replace(/^['"‘“]+|['"’”]+$/g, "").trim();
@@ -149,9 +159,12 @@ export function buildLyricsQuery(
         if (right.includes(" ") && !artist.includes(" ")) {
           artist = right;
         }
-      } else if (isChannel) {
-        // Channel uploader (e.g. "Republic Records") disagrees with the title's artist prefix;
-        // adopt the embedded artist from "Artist - Title".
+      } else if (hasCreditPipes) {
+        // Film/credit title pattern (e.g. "Kesariya - Brahmāstra | Ranbir Kapoor | Pritam | Arijit Singh"):
+        // keep left as the song title rather than flipping it into the artist.
+        title = left;
+      } else if (isChannel && !channelIsLabel) {
+        // Channel uploader disagrees with the title's artist prefix; adopt embedded artist.
         artist = left;
         title = right;
       }
@@ -282,6 +295,72 @@ export function pickBestLyricsCandidate(
 
     // Slight tie-breaker bonus (+0.03) when usable synced lyrics survive SYNC_TOLERANCE_SEC.
     const rank = decision.score + (normalized.synced ? 0.03 : 0);
+    if (!best || rank > best.rank) {
+      best = { result: normalized, rank };
+    }
+  }
+
+  return best?.result ?? null;
+}
+
+/**
+ * Broader title-only fallback scorer used when exact `track + artist` lookups
+ * miss (common for Indian cinema uploads credited to labels like Sony Music
+ * India / T-Series). Enforces strict title similarity and duration tolerance
+ * so wrong songs or remixes are never selected.
+ */
+export function pickClosestDurationLyricsCandidate(
+  query: CleanedLyricsQuery,
+  candidates: readonly LrcLibCandidate[]
+): AcceptedLyricsMatch | null {
+  const queryTitleNorm = normalizeMatchTitle(query.title);
+  if (!queryTitleNorm) return null;
+
+  let best: { result: AcceptedLyricsMatch; rank: number } | null = null;
+  for (const cand of candidates) {
+    if (!cand || cand.instrumental) continue;
+    const rawPlain = typeof cand.plainLyrics === "string" ? cand.plainLyrics.trim() : "";
+    const rawSynced = typeof cand.syncedLyrics === "string" ? cand.syncedLyrics.trim() : "";
+    if (!rawPlain && !rawSynced) continue;
+
+    const candTitle = cand.trackName || cand.name || "";
+    const candTitleNorm = normalizeMatchTitle(candTitle);
+    const titleScore = tokenSimilarity(queryTitleNorm, candTitleNorm);
+    if (titleScore < Math.max(MIN_TITLE_SIMILARITY, 0.75)) continue;
+
+    // Delegate version-qualifier (remix/cover/karaoke/instrumental/etc.) and
+    // duration-tolerance checks to scoreCandidate using blank artist.
+    const candDur =
+      typeof cand.duration === "number" && Number.isFinite(cand.duration) && cand.duration > 0
+        ? Math.round(cand.duration)
+        : undefined;
+    const versionAndDurDecision = scoreCandidate(
+      { title: query.title, artist: "", duration: query.duration },
+      { title: candTitle, artist: "", duration: candDur },
+    );
+    if (!versionAndDurDecision.accepted) continue;
+
+    let durationScore = 0.5;
+    let durationDeltaSec: number | undefined;
+    if (query.duration !== undefined && candDur !== undefined) {
+      durationDeltaSec = Math.abs(candDur - query.duration);
+      const tol = durationToleranceSec(query.duration);
+      durationScore = Math.max(0, 1 - durationDeltaSec / Math.max(tol * 2, 1));
+    }
+
+    const score = Number((0.65 * titleScore + 0.35 * durationScore).toFixed(4));
+    const decision: MatchDecision = {
+      score,
+      accepted: true,
+      reasons: [],
+      titleScore: Number(titleScore.toFixed(4)),
+      artistScore: 0,
+      ...(durationDeltaSec !== undefined ? { durationDeltaSec } : {}),
+    };
+    const normalized = normalizeCandidatePayload(cand, query.duration, decision);
+    if (!normalized) continue;
+
+    const rank = score + (normalized.synced ? 0.03 : 0);
     if (!best || rank > best.rank) {
       best = { result: normalized, rank };
     }

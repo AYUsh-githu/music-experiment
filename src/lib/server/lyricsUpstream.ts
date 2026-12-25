@@ -6,11 +6,13 @@ import {
   aggregateUpstreamResults,
   evaluateLyricsCandidate,
   pickBestLyricsCandidate,
+  pickClosestDurationLyricsCandidate,
   type AcceptedLyricsMatch,
   type CleanedLyricsQuery,
   type LrcLibCandidate,
   type UpstreamResult,
 } from "@/lib/server/lyricsMatch";
+import { isYouTubeLabelChannel, splitArtists } from "@/lib/server/text";
 
 /** Tracks longer than 25 minutes are compilations/mixes without single-song lyrics. */
 export const LYRICS_MAX_TRACK_SEC = 1500;
@@ -21,7 +23,7 @@ export const LYRICS_MAX_TRACK_SEC = 1500;
  */
 export const LRCLIB_GET_MAX_DURATION_SEC = 3600;
 
-export type LrcLibStepLabel = "get+duration" | "get" | "search";
+export type LrcLibStepLabel = "get+duration" | "get" | "search" | "search-broad";
 
 export type LrcLibStatusClass = "ok" | "miss" | "retry" | "error";
 
@@ -147,6 +149,15 @@ export function buildLrcLibSearchUrl(
   const url = new URL(`${base}/search`);
   url.searchParams.set("track_name", title);
   if (artist) url.searchParams.set("artist_name", artist);
+  return url.toString();
+}
+
+export function buildLrcLibBroaderSearchUrl(
+  base: string,
+  q: string,
+): string {
+  const url = new URL(`${base}/search`);
+  url.searchParams.set("q", q);
   return url.toString();
 }
 
@@ -319,6 +330,54 @@ export async function lookupLrcLibSteps(
     outcomes.push({ kind: "miss" });
   } else {
     outcomes.push(r3);
+  }
+
+  // 4. Broader retry: cleaned title + primary artist, then title alone
+  //    (picks the closest duration match while guarding against wrong songs).
+  const primaryArtist = splitArtists(query.artist)[0] ?? "";
+  const broadQuery =
+    primaryArtist && !isYouTubeLabelChannel(primaryArtist)
+      ? `${query.title} ${primaryArtist}`.trim()
+      : query.title;
+
+  if (broadQuery && broadQuery.toLowerCase() !== `${query.title} ${query.artist}`.trim().toLowerCase()) {
+    const r4 = await fetchLrcLibJson<LrcLibCandidate[]>(
+      "search-broad",
+      buildLrcLibBroaderSearchUrl(base, broadQuery),
+      deps,
+    );
+    if (r4.kind === "hit") {
+      const list = Array.isArray(r4.value) ? r4.value : [];
+      const picked =
+        pickBestLyricsCandidate(query, list) ??
+        pickClosestDurationLyricsCandidate(query, list);
+      if (picked) {
+        return { kind: "hit", value: picked };
+      }
+      outcomes.push({ kind: "miss" });
+    } else {
+      outcomes.push(r4);
+    }
+  }
+
+  // Final title-alone search when artist was present (handles label uploaders
+  // like "Sony Music India" or "T-Series Telugu" that never appear in LRCLIB).
+  if (query.artist && query.title) {
+    const r5 = await fetchLrcLibJson<LrcLibCandidate[]>(
+      "search-broad",
+      buildLrcLibSearchUrl(base, query.title, ""),
+      deps,
+    );
+    if (r5.kind === "hit") {
+      const list = Array.isArray(r5.value) ? r5.value : [];
+      const picked = pickClosestDurationLyricsCandidate(query, list);
+      if (picked) {
+        return { kind: "hit", value: picked };
+      }
+      outcomes.push({ kind: "miss" });
+    } else {
+      outcomes.push(r5);
+    }
   }
 
   return aggregateUpstreamResults(outcomes);

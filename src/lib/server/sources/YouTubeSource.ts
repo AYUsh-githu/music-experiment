@@ -35,6 +35,7 @@ import {
   normalizeChannelArtist,
   type SearchFilterResult,
 } from "@/lib/server/searchFilter";
+import { parseYouTubeMetadata } from "@/lib/server/text";
 import { bumpCounter } from "@/lib/server/telemetry";
 import type { Track, SearchOpts, StreamResult } from "@/lib/types";
 import type { MusicSource, ServiceError } from "@/lib/server/sources/types";
@@ -106,12 +107,17 @@ function toTracks(videos: unknown[], limit: number): Track[] {
         ? (v.thumbnails[v.thumbnails.length - 1].url ?? "")
         : "";
 
+    const parsedMeta = parseYouTubeMetadata(
+      title,
+      normalizeChannelArtist(v.author?.name ?? "Unknown") || "Unknown",
+    );
+
     tracks.push({
       id: `yt:${id}`,
       source: "youtube",
       videoId: id,
-      title,
-      artist: normalizeChannelArtist(v.author?.name ?? "Unknown") || "Unknown",
+      title: parsedMeta.title || title,
+      artist: parsedMeta.artist || "Unknown",
       duration: v.duration?.seconds ?? 0,
       artwork,
       matched: false,
@@ -415,9 +421,13 @@ export class YouTubeSource implements MusicSource {
         "YouTube getInfo timed out"
       );
       const basic = info.basic_info ?? {};
+      const parsedMeta = parseYouTubeMetadata(
+        basic.title ?? "",
+        normalizeChannelArtist(basic.author ?? ""),
+      );
       return {
-        title: basic.title ?? "",
-        artist: basic.author ?? "",
+        title: parsedMeta.title || basic.title || "",
+        artist: parsedMeta.artist || basic.author || "",
         duration: typeof basic.duration === "number" ? basic.duration : 0,
       };
     } catch {
