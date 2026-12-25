@@ -83,29 +83,24 @@ export default function AppProviders({ children }: { children: ReactNode }) {
     if (!host) return;
     if (typeof ResizeObserver === "undefined") return;
     const root = document.documentElement;
-    const sync = () => {
-      // The mini player hides (display:none) while Now Playing is open, so its
-      // box measures 0 — correct: the overlay owns the screen and `#main` needs
-      // no clearance beneath it.
-      //
-      // WHY NOT `offsetParent !== null` as the visibility test: the bar is
-      // `position: fixed`, and a fixed element's offsetParent is ALWAYS null, so
-      // that check reported every live bar as hidden and `--player-h` stayed
-      // 0px — the exact "content hidden under the player" bug this is meant to
-      // fix. `getClientRects().length` asks the question we actually mean: does
-      // the element still generate a box?
-      const bar = host.querySelector<HTMLElement>("[data-sonic-mini]");
+    const hostEl = host;
+    let observedBar: HTMLElement | null = null;
+    const ro = new ResizeObserver(() => syncBar());
+    const syncBar = () => {
+      // #sonic-player-root uses `display: contents`, so observe the MiniPlayer
+      // element itself rather than the host wrapper.
+      const bar = hostEl.querySelector<HTMLElement>("[data-sonic-mini]");
+      if (bar !== observedBar) {
+        if (observedBar) ro.unobserve(observedBar);
+        observedBar = bar;
+        if (bar) ro.observe(bar);
+      }
       const h = bar && bar.getClientRects().length > 0 ? bar.getBoundingClientRect().height : 0;
       root.style.setProperty("--player-h", `${Math.round(h)}px`);
     };
-    const ro = new ResizeObserver(sync);
-    // Observe the host itself: it is stable, and we re-query the bar inside
-    // `sync` so a late-mounted bar (no track yet) is still picked up by the
-    // MutationObserver below rather than needing a new observer.
-    ro.observe(host);
-    const mo = new MutationObserver(sync);
-    mo.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
-    sync();
+    const mo = new MutationObserver(syncBar);
+    mo.observe(hostEl, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+    syncBar();
     return () => {
       ro.disconnect();
       mo.disconnect();

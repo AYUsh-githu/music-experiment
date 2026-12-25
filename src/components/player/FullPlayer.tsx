@@ -55,6 +55,11 @@ import {
   toggleAudioVisuals,
 } from "@/lib/client/audioVisuals";
 import {
+  registerVideoSlot,
+  toggleVideo,
+  useIsVideoVisible,
+} from "@/lib/client/videoDockStore";
+import {
   SkipBack,
   SkipForward,
   Play,
@@ -68,6 +73,7 @@ import {
   VolumeMute,
   Heart,
   Waveform,
+  Video,
 } from "@/components/ui/icons";
 
 /**
@@ -97,7 +103,11 @@ export default function FullPlayer() {
     toggleShuffle,
     setVolume,
     toggleMute,
+    activeEngine,
   } = usePlayer();
+  const isVideoVisible = useIsVideoVisible();
+  const isYouTubeEngine = activeEngine === "youtube-iframe";
+  const showDockedVideo = isVideoVisible && isYouTubeEngine;
   const progress = usePlayerProgress();
 
   /* --------------------- artwork expression (§3.2) --------------------- */
@@ -432,9 +442,10 @@ export default function FullPlayer() {
                     ring is never clipped (an overflow-hidden ancestor would). */}
                 <div className="sonic-tilt-scene w-fit">
                   <motion.div
+                    ref={registerVideoSlot}
                     className="relative overflow-hidden rounded-xl transition-shadow duration-[var(--dur-standard)]"
                     animate={
-                      tilt
+                      tilt && !showDockedVideo
                         ? {
                             rotateY: tilt.x * 6,
                             rotateX: -tilt.y * 6,
@@ -773,29 +784,61 @@ export default function FullPlayer() {
             >
               <div className="mb-1 flex items-center justify-between px-1">
                 <span className="text-[11px] font-medium tracking-wide text-muted">VISUALIZER</span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const enabled = await toggleAudioVisuals();
-                      if (!enabled && !audioVisualsEnabled) {
-                        toast.info("Audio-reactive visuals are unavailable in this browser.");
-                      }
-                    } catch {
-                      toast.info("Could not enable audio-reactive visuals. Playback is unchanged.");
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!isYouTubeEngine}
+                    onClick={toggleVideo}
+                    aria-pressed={showDockedVideo}
+                    aria-label={
+                      !isYouTubeEngine
+                        ? "Video is only available for YouTube streams"
+                        : showDockedVideo
+                          ? "Hide video and show artwork"
+                          : "Show video in place of artwork"
                     }
-                  }}
-                  aria-pressed={audioVisualsEnabled}
-                  aria-label={audioVisualsEnabled ? "Turn off audio-reactive visuals" : "Turn on audio-reactive visuals"}
-                  title={audioVisualsEnabled ? "Audio-reactive visuals on" : "Audio-reactive visuals off"}
-                  className={cn(
-                    "flex min-h-9 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted transition-colors hover:bg-surface-2 hover:text-text aria-pressed:text-accent",
-                    audioVisualsEnabled && "bg-accent/10"
-                  )}
-                >
-                  <Waveform className="h-4 w-4" />
-                  {audioVisualsEnabled ? "Live" : "Live audio"}
-                </button>
+                    title={
+                      !isYouTubeEngine
+                        ? "Video is only available for YouTube streams"
+                        : showDockedVideo
+                          ? "Hide video"
+                          : "Show video"
+                    }
+                    className={cn(
+                      "flex min-h-9 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors",
+                      showDockedVideo
+                        ? "bg-accent/15 text-accent ring-1 ring-accent/30"
+                        : "text-muted hover:bg-surface-2 hover:text-text",
+                      "disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted",
+                    )}
+                  >
+                    <Video className="h-4 w-4" />
+                    Video
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const enabled = await toggleAudioVisuals();
+                        if (!enabled && !audioVisualsEnabled) {
+                          toast.info("Audio-reactive visuals are unavailable in this browser.");
+                        }
+                      } catch {
+                        toast.info("Could not enable audio-reactive visuals. Playback is unchanged.");
+                      }
+                    }}
+                    aria-pressed={audioVisualsEnabled}
+                    aria-label={audioVisualsEnabled ? "Turn off audio-reactive visuals" : "Turn on audio-reactive visuals"}
+                    title={audioVisualsEnabled ? "Audio-reactive visuals on" : "Audio-reactive visuals off"}
+                    className={cn(
+                      "flex min-h-9 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted transition-colors hover:bg-surface-2 hover:text-text aria-pressed:text-accent",
+                      audioVisualsEnabled && "bg-accent/10"
+                    )}
+                  >
+                    <Waveform className="h-4 w-4" />
+                    {audioVisualsEnabled ? "Live" : "Live audio"}
+                  </button>
+                </div>
               </div>
               {/* Live spectrum is opt-in; the default remains the established
                   playhead visual and never attaches to the audio output. */}

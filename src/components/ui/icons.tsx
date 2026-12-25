@@ -411,3 +411,13 @@ export function Sun(props: IconProps) {
     </Svg>
   );
 }
+
+/** Video — camera outline for the Now Playing YouTube video toggle. */
+export function Video(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="6.5" width="13.5" height="11" rx="2" />
+      <path d="m16.5 10.5 4.5-2.6v8.2l-4.5-2.6" />
+    </Svg>
+  );
+}

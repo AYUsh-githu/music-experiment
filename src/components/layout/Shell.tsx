@@ -126,8 +126,13 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     href === "/" ? path === "/" : path.startsWith(href);
 
   return (
-    <div className="flex h-full">
-      <RouteTitle />
+    <>
+      {/* Opaque z-[1] wrapper covers the z-0 hidden YouTube iframe during
+          audio-only playback while keeping it 100% visible to Chromium/YouTube.
+          AuroraBackdrop (-z-20), sonic-grain (-z-15), and PageAmbience (-z-10)
+          still paint right over bg-bg inside this stacking context. */}
+      <div className="relative z-[1] flex h-full bg-bg">
+        <RouteTitle />
       {/* Route-change light sweep (Phase 8.5). Fixed, decoration-only, and
           re-keyed per pathname so it replays on navigation; removed outright
           under reduced motion. Mounted here because the Shell owns the app's
@@ -255,25 +260,15 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           );
         })}
       </nav>
+      </div>
 
-      {/* Player host — the mount point for the shell-level surfaces (shared
-          <audio>, mini player, queue, full player). It sits OUTSIDE the route
-          subtree: `children` (the page) is swapped on navigation, while these
-          portals stay attached to an element that never unmounts with a page.
-          AppProviders portals into it; it renders nothing itself.
-
-          WHY `fixed inset-0 pointer-events-none`: this host is a child of the
-          Shell's flex row, so ANY in-flow child inside it becomes a flex item
-          that steals width from the main column. A single mis-classed portal
-          root (FullPlayer used to carry a stray `relative`) squeezed the entire
-          page to 544px. Pinning the host to a zero-cost fixed box means it can
-          never take layout space again, whatever a child's position resolves to.
-          The children re-enable the pointer themselves (`pointer-events-auto`),
-          so the empty overlay box never swallows clicks meant for the page. */}
-      <div
-        id="sonic-player-root"
-        className="pointer-events-none fixed inset-0 z-40 empty:hidden"
-      />
-    </div>
+      {/* Player host — uses `display: contents` so it creates neither a flex
+          box nor a trapping stacking context. Each portaled surface owns its
+          own `fixed` position and global z-index (MiniPlayer z-30, FullPlayer
+          z-40, QueueDrawer z-50, Modal z-[70]), all strictly above Shell's
+          opaque z-[1] background while letting docked YouTube video (z-45) sit
+          cleanly between FullPlayer and QueueDrawer. */}
+      <div id="sonic-player-root" className="contents" />
+    </>
   );
 }
