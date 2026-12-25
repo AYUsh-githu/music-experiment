@@ -28,6 +28,7 @@ import QueueDrawer from "./QueueDrawer";
 import FullPlayer from "./FullPlayer";
 import Toaster from "@/components/ui/Toaster";
 import CommandPalette from "@/components/player/CommandPalette";
+import YouTubeIframeHost from "@/components/player/YouTubeIframeHost";
 
 /**
  * Portal target for the shell-level player surfaces, or `document.body` when the
@@ -193,6 +194,9 @@ export default function AppProviders({ children }: { children: ReactNode }) {
           {/* Full now-playing view. Self-hides when closed, so it is safe to always
               mount alongside the mini-player and queue drawer. */}
           {host && createPortal(<FullPlayer />, host)}
+          {/* Persistent, compliant YouTube IFrame host (min 200x200px) powering
+              Tier 1 & Tier 2 keyless client-side playback. */}
+          <YouTubeIframeHost />
           {/* Global toast notifications (now-playing, stream/error, source-failover).
               Self-contains its own portal, so mounting it here makes toasts available
               app-wide without any per-page wiring. */}

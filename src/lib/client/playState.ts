@@ -197,3 +197,35 @@ const getModeServerSnapshot = () => OFF_MODE;
 export function usePlaybackMode(): PlaybackMode {
   return useSyncExternalStore(subscribeMode, getModeSnapshot, getModeServerSnapshot);
 }
+
+/* ------------------------------------------------------------------------- *
+ * Active playback engine ("youtube-iframe" | "html-audio")                  *
+ * ------------------------------------------------------------------------- */
+
+export type ActivePlaybackEngine = "youtube-iframe" | "html-audio";
+
+let activeEngine: ActivePlaybackEngine = "html-audio";
+const engineListeners = new Set<() => void>();
+
+export function setActivePlaybackEngine(next: ActivePlaybackEngine): void {
+  if (next === activeEngine) return;
+  activeEngine = next;
+  for (const l of engineListeners) l();
+}
+
+export function getActivePlaybackEngine(): ActivePlaybackEngine {
+  return activeEngine;
+}
+
+function subscribeEngine(listener: () => void): () => void {
+  engineListeners.add(listener);
+  return () => {
+    engineListeners.delete(listener);
+  };
+}
+
+const getEngineServerSnapshot = (): ActivePlaybackEngine => "html-audio";
+
+export function useActivePlaybackEngine(): ActivePlaybackEngine {
+  return useSyncExternalStore(subscribeEngine, getActivePlaybackEngine, getEngineServerSnapshot);
+}

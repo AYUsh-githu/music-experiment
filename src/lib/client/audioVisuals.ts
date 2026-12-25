@@ -13,6 +13,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { getApiBase } from "@/lib/api";
+import { getActivePlaybackEngine } from "@/lib/client/playState";
 
 const AUDIO_SELECTOR = "audio[data-sonic-audio]";
 const SPECTRUM_BARS = 24;
@@ -84,6 +85,13 @@ export async function toggleAudioVisuals(): Promise<boolean> {
   }
 
   if (setupInProgress) return false;
+
+  // When YouTube IFrame is active, enable procedural reactive visuals directly
+  // so there are zero cross-origin Web Audio / captureStream errors.
+  if (getActivePlaybackEngine() === "youtube-iframe") {
+    publish(true);
+    return true;
+  }
 
   if (audioContext && analyser && frequencyData) {
     await setAudioVisualsContextActive(true);
@@ -212,6 +220,32 @@ export function updateAudioVisualProperties(root: HTMLElement): void {
       count++;
     }
     const level = count ? Math.max(0.08, total / count) : 0.08;
+    root.style.setProperty(`--sonic-spectrum-${i}`, level.toFixed(3));
+  }
+}
+
+/** Procedural reactive spectrum for cross-origin YouTube IFrame playback. */
+export function updateProceduralAudioVisualProperties(
+  root: HTMLElement,
+  timeSec: number,
+): void {
+  const bass = Math.min(1, Math.max(0.12, 0.45 + 0.28 * Math.sin(timeSec * 3.1) + 0.14 * Math.sin(timeSec * 6.7)));
+  const mids = Math.min(1, Math.max(0.1, 0.38 + 0.24 * Math.sin(timeSec * 4.3 + 1.1) + 0.12 * Math.cos(timeSec * 7.9)));
+  const highs = Math.min(1, Math.max(0.08, 0.28 + 0.2 * Math.sin(timeSec * 5.9 + 2.3)));
+  const beat = Math.sin(timeSec * 3.1) > 0.85 ? 0.26 : 0;
+
+  root.dataset.audioReactive = "true";
+  root.style.setProperty("--sonic-bass", bass.toFixed(3));
+  root.style.setProperty("--sonic-mids", mids.toFixed(3));
+  root.style.setProperty("--sonic-highs", highs.toFixed(3));
+  root.style.setProperty("--sonic-beat", beat.toFixed(3));
+  root.style.setProperty("--sonic-bass-envelope", Math.max(bass, 0.25).toFixed(3));
+
+  for (let i = 0; i < SPECTRUM_BARS; i++) {
+    const pos = i / Math.max(1, SPECTRUM_BARS - 1);
+    const base = pos < 0.35 ? bass : pos < 0.72 ? mids : highs;
+    const wave = 0.55 + 0.45 * Math.sin(timeSec * (2.6 + (i % 5) * 0.45) + i * 0.68);
+    const level = Math.min(1, Math.max(0.08, base * wave));
     root.style.setProperty(`--sonic-spectrum-${i}`, level.toFixed(3));
   }
 }

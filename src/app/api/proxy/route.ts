@@ -573,10 +573,14 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (returnBounded206 && firstRangeMeta) {
       const clampedStart = firstRangeMeta.start;
       const clampedEnd = Math.min(firstRangeMeta.end, firstRangeMeta.total - 1);
-      responseStatus = 206;
-      headers.set("Content-Range", `bytes ${clampedStart}-${clampedEnd}/${firstRangeMeta.total}`);
-      headers.set("Accept-Ranges", "bytes");
-      headers.set("Content-Length", String(Math.max(0, clampedEnd - clampedStart + 1)));
+      if (clampedEnd >= clampedStart) {
+        responseStatus = 206;
+        headers.set("Content-Range", `bytes ${clampedStart}-${clampedEnd}/${firstRangeMeta.total}`);
+        headers.set("Accept-Ranges", "bytes");
+        headers.set("Content-Length", String(clampedEnd - clampedStart + 1));
+      } else {
+        headers.set("Accept-Ranges", "bytes");
+      }
     } else {
       if (origin.headers.has("content-range")) {
         headers.set("Content-Range", origin.headers.get("content-range") as string);
@@ -584,8 +588,9 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (origin.headers.has("accept-ranges")) {
         headers.set("Accept-Ranges", origin.headers.get("accept-ranges") as string);
       }
-      if (origin.headers.has("content-length")) {
-        headers.set("Content-Length", origin.headers.get("content-length") as string);
+      const clHeader = origin.headers.get("content-length");
+      if (clHeader && /^\d+$/.test(clHeader.trim())) {
+        headers.set("Content-Length", clHeader.trim());
       }
     }
     // Tell the browser not to cache proxied audio — stream URLs are short-lived

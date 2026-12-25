@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   PanelCard,
   SettingsRow,
@@ -22,6 +22,12 @@ import type {
   StreamSourceId,
 } from "@/lib/types";
 import { getApiUrl } from "@/lib/api";
+import { useActivePlaybackEngine } from "@/lib/client/playState";
+import {
+  getYouTubeApiStatus,
+  subscribeYouTubeApiStatus,
+  type YouTubeApiStatus,
+} from "@/lib/client/youtubeIframe";
 
 type HealthOk = Extract<HealthResponse, { ok: true }>;
 
@@ -30,9 +36,9 @@ const SOURCE_ORDER: readonly {
   name: string;
   role: string;
 }[] = [
-  { id: "ytdlp", name: "yt-dlp", role: "Primary full-track extraction" },
-  { id: "youtube", name: "YouTube", role: "Secondary InnerTube fallback" },
-  { id: "saavn", name: "JioSaavn", role: "Middle full-track fallback" },
+  { id: "ytdlp", name: "yt-dlp", role: "Local server full-track fallback" },
+  { id: "youtube", name: "YouTube InnerTube", role: "Server stream extraction fallback" },
+  { id: "saavn", name: "JioSaavn", role: "Server full-track fallback (best on bom1)" },
   { id: "itunes", name: "iTunes", role: "Final 30-second preview fallback" },
 ];
 
@@ -117,6 +123,12 @@ function formatLastServed(
 export default function SourceStatusPanel() {
   const canHover = useCanHover();
   const reducedMotion = usePrefersReducedMotion();
+  const activeEngine = useActivePlaybackEngine();
+  const ytApiStatus: YouTubeApiStatus = useSyncExternalStore(
+    subscribeYouTubeApiStatus,
+    getYouTubeApiStatus,
+    () => "idle",
+  );
 
   const [data, setData] = useState<HealthOk | null>(null);
   const [loading, setLoading] = useState(true);
@@ -228,7 +240,7 @@ export default function SourceStatusPanel() {
     <SettingsSection
       id="sources"
       title="Source status"
-      description="Live readiness and recent resolution results across the four stream backends."
+      description="Client-side primary engine plus server fallback backends for resilient playback."
     >
       <PanelCard
         icon={TrendingUp}
@@ -309,6 +321,56 @@ export default function SourceStatusPanel() {
                 </button>
               </div>
             )}
+
+            <SettingsRow
+              canHover={canHover}
+              icon={ytApiStatus === "unavailable" ? X : Check}
+              tone={ytApiStatus === "unavailable" ? "danger" : "accent"}
+              label="YouTube IFrame (Client — Primary)"
+              description={
+                ytApiStatus === "ready"
+                  ? activeEngine === "youtube-iframe"
+                    ? "Keyless browser playback · Active engine · Zero datacenter bot checks"
+                    : "Keyless browser playback · Ready · Zero datacenter bot checks"
+                  : ytApiStatus === "loading"
+                    ? "Keyless browser playback · Loading official IFrame API"
+                    : ytApiStatus === "unavailable"
+                      ? "IFrame API blocked or unreachable — using server fallbacks automatically"
+                      : "Keyless browser playback · Initializes automatically on play"
+              }
+              control={
+                <div className="flex shrink-0 flex-col items-end gap-0.5 text-right">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold",
+                      ytApiStatus === "unavailable"
+                        ? "bg-danger/15 text-danger"
+                        : "bg-accent/15 text-accent",
+                    )}
+                  >
+                    {ytApiStatus === "unavailable" ? (
+                      <X className="h-3.5 w-3.5" aria-hidden />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" aria-hidden />
+                    )}
+                    {ytApiStatus === "ready"
+                      ? activeEngine === "youtube-iframe"
+                        ? "Active"
+                        : "Ready"
+                      : ytApiStatus === "loading"
+                        ? "Loading"
+                        : ytApiStatus === "unavailable"
+                          ? "Fallback"
+                          : "Primary"}
+                  </span>
+                  <span className="text-[11px] text-muted">Client-side</span>
+                </div>
+              }
+            />
+
+            <div className="border-y border-border bg-surface-2/40 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted sm:px-5">
+              Server fallbacks (Tier 3)
+            </div>
 
             {SOURCE_ORDER.map((item) => {
               const entry = data?.sources[item.id];

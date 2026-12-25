@@ -22,9 +22,10 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
   type ReactNode,
 } from "react";
-import type { RepeatMode, Track, TrackId } from "@/lib/types";
+import type { RepeatMode, SearchResponse, Track, TrackId } from "@/lib/types";
 import { getApiUrl } from "@/lib/api";
 import type { AppSettings } from "./settings";
 import {
@@ -37,7 +38,32 @@ import { recordPlay, getHistory } from "./db";
 import { useAppSettings } from "./settings";
 import { toast } from "./toast";
 import { getProgress, setProgress } from "./progressStore";
+import { setActivePlaybackEngine } from "./playState";
 import { decideOnFailure, MAX_CONSECUTIVE_SKIPS } from "./playbackRecovery";
+import {
+  buildAltEmbedSearchQuery,
+  decideNextWaterfallStep,
+  extractYouTubeVideoId,
+  pickAlternateEmbeddableTrack,
+  planMutualExclusion,
+  YOUTUBE_STARTUP_TIMEOUT_MS,
+  type PlaybackEngine,
+  type WaterfallTier,
+} from "./playbackWaterfall";
+import {
+  ensureYouTubePlayerReady,
+  setYouTubeCallbacks,
+  ytGetCurrentTime,
+  ytGetDuration,
+  ytLoadVideo,
+  ytPause,
+  ytPlay,
+  ytSeek,
+  ytSetMuted,
+  ytSetVolume,
+  ytStop,
+  YT_STATE,
+} from "./youtubeIframe";
 import {
   computeForwardIndex,
   initialState,
@@ -171,6 +197,7 @@ interface PlayerApi extends PlayerActions {
   isPreview: boolean;
   volume: number;
   muted: boolean;
+  activeEngine: PlaybackEngine;
 }
 
 const PlayerContext = createContext<PlayerApi | null>(null);
@@ -184,6 +211,46 @@ interface PlayerProviderProps {
 export function PlayerProvider({ children }: PlayerProviderProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [state, dispatch] = useReducer(reducer, initialState);
+  const [activeEngine, setActiveEngineState] = useState<PlaybackEngine>("html-audio");
+
+  const activeEngineRef = useRef<PlaybackEngine>("html-audio");
+  const setActiveEngine = useCallback((next: PlaybackEngine) => {
+    activeEngineRef.current = next;
+    setActivePlaybackEngine(next);
+    setActiveEngineState(next);
+  }, []);
+
+  // Waterfall tracking refs (all updated in effects/handlers, never during render).
+  // Monotonic session token incremented on every bind/unbind/resolution so a
+  // late async /api/stream or YouTube IFrame callback can never reset active audio.
+  const playSessionIdRef = useRef<number>(0);
+  const waterfallTierRef = useRef<WaterfallTier>("tier1_iframe");
+  const iframeTrackRef = useRef<Track | null>(null);
+  const iframeTriedIdsRef = useRef<Set<string>>(new Set());
+  const iframeAltRetryUsedRef = useRef<boolean>(false);
+  const iframeStartTimerRef = useRef<number | null>(null);
+  const iframeProgressTimerRef = useRef<number | null>(null);
+  const iframeActiveSessionRef = useRef<number>(0);
+  const htmlFallbackTrackIdRef = useRef<string | null>(null);
+  const iframeLastDurationRef = useRef<number>(0);
+
+  const clearIframeTimers = useCallback(() => {
+    if (iframeStartTimerRef.current !== null) {
+      window.clearTimeout(iframeStartTimerRef.current);
+      iframeStartTimerRef.current = null;
+    }
+    if (iframeProgressTimerRef.current !== null) {
+      window.clearInterval(iframeProgressTimerRef.current);
+      iframeProgressTimerRef.current = null;
+    }
+  }, []);
+
+  const stopYouTubeEngine = useCallback(() => {
+    clearIframeTimers();
+    iframeTrackRef.current = null;
+    iframeActiveSessionRef.current = 0;
+    ytStop();
+  }, [clearIframeTimers]);
 
   // Live mirror of reducer state for use inside stable event listeners (which
   // otherwise capture a stale closure from their registration render).
@@ -525,13 +592,17 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   useEffect(() => {
     endedForwardRef.current = () => {
       const s = stateRef.current;
-      // Repeat 'one' replays the SAME track: seek back to 0 and resume rather
-      // than advancing (advancing would re-fetch the stream unnecessarily).
+      // Repeat 'one' replays the SAME track on whichever engine is active.
       if (s.repeat === "one") {
-        const a = audioRef.current;
-        if (a) {
-          a.currentTime = 0;
-          void a.play().catch(() => undefined);
+        if (activeEngineRef.current === "youtube-iframe") {
+          ytSeek(0);
+          ytPlay();
+        } else {
+          const a = audioRef.current;
+          if (a) {
+            a.currentTime = 0;
+            void a.play().catch(() => undefined);
+          }
         }
         setProgress(0);
         return;
@@ -542,22 +613,210 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
 
   /* ------------------------- <audio> wiring ------------------------- */
 
+  // Handles Tier 1 -> Tier 2 (alternate embeddable upload) -> Tier 3 (/api/stream + <audio>).
+  const handleIframeFailureRef = useRef<
+    (track: Track, sessionId: number, reason: { kind: "iframe_error"; code?: number } | { kind: "iframe_timeout" } | { kind: "iframe_api_unavailable" }) => void
+  >(() => {});
+
+  const startIframeWatchdog = useCallback(
+    (track: Track, sessionId: number) => {
+      if (iframeStartTimerRef.current !== null) {
+        window.clearTimeout(iframeStartTimerRef.current);
+      }
+      iframeStartTimerRef.current = window.setTimeout(() => {
+        iframeStartTimerRef.current = null;
+        if (playSessionIdRef.current !== sessionId) return;
+        if (iframeTrackRef.current?.id !== track.id) return;
+        if (!stateRef.current.playing) return;
+        handleIframeFailureRef.current(track, sessionId, { kind: "iframe_timeout" });
+      }, YOUTUBE_STARTUP_TIMEOUT_MS);
+    },
+    [],
+  );
+
+  const fallBackToHtmlAudio = useCallback(
+    (track: Track) => {
+      clearIframeTimers();
+      iframeTrackRef.current = null;
+      iframeActiveSessionRef.current = 0;
+      const excl = planMutualExclusion("html-audio");
+      if (excl.stopYouTubeIframe) ytStop();
+      htmlFallbackTrackIdRef.current = track.id;
+      waterfallTierRef.current = "tier3_html_audio";
+      setActiveEngine("html-audio");
+      trackAttemptRef.current = 0;
+      dispatch({ type: "RETRY_STREAM" });
+    },
+    [clearIframeTimers, setActiveEngine],
+  );
+
+  useEffect(() => {
+    handleIframeFailureRef.current = (track, sessionId, reason) => {
+      const sessionMatches =
+        playSessionIdRef.current === sessionId &&
+        iframeTrackRef.current?.id === track.id &&
+        stateRef.current.playing;
+
+      const decision = decideNextWaterfallStep(
+        {
+          currentTier: waterfallTierRef.current,
+          altRetryUsed: iframeAltRetryUsedRef.current,
+          sessionMatches,
+        },
+        reason,
+      );
+
+      if (decision.action === "ignore") return;
+
+      if (decision.action === "fallback_html_audio") {
+        fallBackToHtmlAudio(track);
+        return;
+      }
+
+      if (decision.action === "retry_alt_iframe") {
+        clearIframeTimers();
+        iframeAltRetryUsedRef.current = true;
+        waterfallTierRef.current = "tier2_alt_iframe";
+        void (async () => {
+          try {
+            const altQuery = buildAltEmbedSearchQuery(track);
+            const res = await fetch(
+              getApiUrl(`/api/search?q=${encodeURIComponent(altQuery)}&limit=8`),
+            );
+            const data = (await res.json().catch(() => null)) as SearchResponse | null;
+            if (playSessionIdRef.current !== sessionId || !stateRef.current.playing) return;
+            if (res.ok && data?.ok && Array.isArray(data.results)) {
+              const alt = pickAlternateEmbeddableTrack(
+                data.results,
+                iframeTriedIdsRef.current,
+              );
+              if (alt) {
+                iframeTriedIdsRef.current.add(alt.videoId);
+                iframeActiveSessionRef.current = sessionId;
+                const loaded = ytLoadVideo(alt.videoId);
+                if (loaded) {
+                  startIframeWatchdog(track, sessionId);
+                  return;
+                }
+              }
+            }
+          } catch {
+            // Fall through to Tier 3 HTML5 audio fallback.
+          }
+          if (playSessionIdRef.current !== sessionId || !stateRef.current.playing) return;
+          fallBackToHtmlAudio(track);
+        })();
+      }
+    };
+  }, [clearIframeTimers, fallBackToHtmlAudio, startIframeWatchdog]);
+
+  // Wire global YT.Player callbacks cleanly via refs so the single persistent
+  // player never needs to be destroyed/recreated on React state updates.
+  useEffect(() => {
+    const startProgressPoll = () => {
+      if (iframeProgressTimerRef.current !== null) return;
+      iframeProgressTimerRef.current = window.setInterval(() => {
+        if (activeEngineRef.current !== "youtube-iframe" || !stateRef.current.playing) return;
+        const cur = ytGetCurrentTime();
+        const dur = ytGetDuration();
+        setProgress(cur);
+        if (dur > 0 && Math.abs(dur - iframeLastDurationRef.current) > 0.5) {
+          iframeLastDurationRef.current = dur;
+          dispatch({ type: "SET_DURATION", duration: dur });
+        }
+        try {
+          if (dur > 0) {
+            navigator.mediaSession.setPositionState?.({
+              duration: dur,
+              playbackRate: 1,
+              position: Math.min(cur, dur),
+            });
+          }
+        } catch {
+          // Best-effort MediaSession sync.
+        }
+      }, 300);
+    };
+
+    setYouTubeCallbacks({
+      onStateChange: (ytState) => {
+        if (activeEngineRef.current !== "youtube-iframe") return;
+        const curTrack = iframeTrackRef.current;
+        const sessionId = iframeActiveSessionRef.current;
+        if (!curTrack || sessionId !== playSessionIdRef.current) return;
+
+        if (ytState === YT_STATE.PLAYING) {
+          if (iframeStartTimerRef.current !== null) {
+            window.clearTimeout(iframeStartTimerRef.current);
+            iframeStartTimerRef.current = null;
+          }
+          trackAttemptRef.current = 0;
+          consecutiveSkipsRef.current = 0;
+          dispatch({ type: "SET_PREVIEW", isPreview: false });
+          dispatch({ type: "SET_READY" });
+          const dur = ytGetDuration();
+          if (dur > 0 && Math.abs(dur - iframeLastDurationRef.current) > 0.5) {
+            iframeLastDurationRef.current = dur;
+            dispatch({ type: "SET_DURATION", duration: dur });
+          }
+          startProgressPoll();
+          const s = stateRef.current;
+          if (
+            s.loadedTrack &&
+            initializedRef.current &&
+            s.loadedTrack.id !== lastNowPlayingIdRef.current &&
+            s.loadedTrack.id !== restoredPlayingIdRef.current
+          ) {
+            lastNowPlayingIdRef.current = s.loadedTrack.id;
+            toast.info(`Now playing: ${s.loadedTrack.title}`);
+          }
+          if (s.loadedTrack && recordedPlayIdRef.current !== s.loadedTrack.id) {
+            recordedPlayIdRef.current = s.loadedTrack.id;
+            restoredPlayingIdRef.current = null;
+            void recordPlay(s.loadedTrack).catch(() => undefined);
+            try {
+              window.dispatchEvent(new Event(LIBRARY_UPDATED_EVENT));
+            } catch {
+              // ignore
+            }
+          }
+        } else if (ytState === YT_STATE.PAUSED) {
+          if (iframeProgressTimerRef.current !== null) {
+            window.clearInterval(iframeProgressTimerRef.current);
+            iframeProgressTimerRef.current = null;
+          }
+        } else if (ytState === YT_STATE.ENDED) {
+          clearIframeTimers();
+          endedForwardRef.current();
+        }
+      },
+      onError: (code) => {
+        if (activeEngineRef.current !== "youtube-iframe") return;
+        const curTrack = iframeTrackRef.current;
+        const sessionId = iframeActiveSessionRef.current;
+        if (!curTrack || sessionId !== playSessionIdRef.current) return;
+        handleIframeFailureRef.current(curTrack, sessionId, { kind: "iframe_error", code });
+      },
+    });
+
+    return () => {
+      clearIframeTimers();
+    };
+  }, [clearIframeTimers]);
+
   // Tracks which loadedTrack object + streamAttempt are currently bound to
   // audioRef.current. Used to distinguish "pause/resume an already-bound track"
   // from "deferred track loaded while paused (must stay unbound until play)".
   const boundTrackRef = useRef<Track | null>(null);
   const boundAttemptRef = useRef<number>(-1);
-  // Monotonic session token incremented on every bind/unbind/resolution so a
-  // late async /api/stream response can never reset an actively playing track.
-  const playSessionIdRef = useRef<number>(0);
   // Prevents the mount-time persist effect from overwriting localStorage before
   // restore has run (and under Strict Mode double-effects).
   const persistReadyRef = useRef(false);
 
-  // Stream the current track's URL into <audio> whenever playback is requested
-  // for an unbound track (or a retry bumps streamAttempt). Deferred when a track
-  // is loaded without play intent (SET_QUEUE restore, or REMOVE_FROM_QUEUE while
-  // paused) so page reload makes zero /api/stream requests until first play.
+  // 3-Tier Playback Waterfall effect:
+  //   Tier 1: YouTube IFrame Player API (keyless, client IP)
+  //   Tier 2: Alternate embeddable YouTube upload retry (handled on error/timeout)
+  //   Tier 3: Existing /api/stream -> HTML5 <audio> pipeline (yt-dlp / InnerTube / Saavn / iTunes)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -579,12 +838,98 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     const t = state.loadedTrack;
     if (!t) {
       resumePositionRef.current = null;
+      htmlFallbackTrackIdRef.current = null;
+      stopYouTubeEngine();
       unbindAudio();
       return;
     }
 
     if (resumePositionRef.current && resumePositionRef.current.trackId !== t.id) {
       resumePositionRef.current = null;
+    }
+    if (htmlFallbackTrackIdRef.current && htmlFallbackTrackIdRef.current !== t.id) {
+      htmlFallbackTrackIdRef.current = null;
+    }
+
+    // Loaded without play intent (e.g. queue restore or paused remove): keep
+    // BOTH engines stopped/unbound so reload makes zero requests until first play.
+    if (!state.playing) {
+      const hasBoundAudio = boundTrackRef.current === t && audio.hasAttribute("src");
+      const hasBoundIframe =
+        activeEngineRef.current === "youtube-iframe" && iframeTrackRef.current?.id === t.id;
+      if (!hasBoundAudio && !hasBoundIframe) {
+        stopYouTubeEngine();
+        unbindAudio();
+      }
+      return;
+    }
+
+    // Decide whether Tier 1 (YouTube IFrame) owns this track.
+    const ytVideoId = extractYouTubeVideoId(t);
+    const shouldTryYouTubeIframe =
+      Boolean(ytVideoId) && htmlFallbackTrackIdRef.current !== t.id;
+
+    if (shouldTryYouTubeIframe && ytVideoId) {
+      // Already active on YouTube IFrame for this exact track & attempt -> leave running.
+      if (
+        activeEngineRef.current === "youtube-iframe" &&
+        iframeTrackRef.current?.id === t.id &&
+        boundAttemptRef.current === state.streamAttempt
+      ) {
+        return;
+      }
+
+      // Strict mutual exclusion: pause & clear HTML5 <audio> immediately.
+      const excl = planMutualExclusion("youtube-iframe");
+      if (excl.pauseHtmlAudio) {
+        unbindAudio();
+      }
+
+      const sessionId = ++playSessionIdRef.current;
+      iframeActiveSessionRef.current = sessionId;
+      iframeTrackRef.current = t;
+      boundAttemptRef.current = state.streamAttempt;
+      iframeAltRetryUsedRef.current = false;
+      iframeTriedIdsRef.current = new Set([ytVideoId]);
+      iframeLastDurationRef.current = 0;
+      waterfallTierRef.current = "tier1_iframe";
+      setActiveEngine("youtube-iframe");
+      clearIframeTimers();
+      dispatch({ type: "SET_PREVIEW", isPreview: false });
+
+      let cancelled = false;
+      void (async () => {
+        const ready = await ensureYouTubePlayerReady();
+        if (cancelled || playSessionIdRef.current !== sessionId || !stateRef.current.playing) {
+          return;
+        }
+        if (!ready) {
+          handleIframeFailureRef.current(t, sessionId, { kind: "iframe_api_unavailable" });
+          return;
+        }
+        ytSetVolume(stateRef.current.volume);
+        ytSetMuted(stateRef.current.muted);
+        const loaded = ytLoadVideo(ytVideoId);
+        if (!loaded) {
+          handleIframeFailureRef.current(t, sessionId, { kind: "iframe_error" });
+          return;
+        }
+        startIframeWatchdog(t, sessionId);
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // Tier 3 (or non-YouTube track): stop YouTube IFrame cleanly before HTML5 <audio>.
+    const excl = planMutualExclusion("html-audio");
+    if (excl.stopYouTubeIframe) {
+      stopYouTubeEngine();
+    }
+    waterfallTierRef.current = "tier3_html_audio";
+    if (activeEngineRef.current !== "html-audio") {
+      setActiveEngine("html-audio");
     }
 
     const alreadyBound =
@@ -606,14 +951,6 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       boundTrackRef.current = t;
       boundAttemptRef.current = state.streamAttempt;
       streamLoadingRef.current = false;
-      return;
-    }
-
-    // Loaded without play intent (e.g. queue restore or paused remove): keep
-    // <audio> unbound so a later play starts THIS track instead of a stale src,
-    // and defer /api/stream until the user actually presses play.
-    if (!state.playing) {
-      unbindAudio();
       return;
     }
 
@@ -754,11 +1091,21 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       // `cancelled` was true, freezing the play/pause effect).
       streamLoadingRef.current = false;
     };
-  }, [state.loadedTrack, state.streamAttempt, state.playing, handlePlaybackFailure]);
+  }, [
+    state.loadedTrack,
+    state.streamAttempt,
+    state.playing,
+    handlePlaybackFailure,
+    clearIframeTimers,
+    setActiveEngine,
+    startIframeWatchdog,
+    stopYouTubeEngine,
+  ]);
 
-  // 70% stream PREFETCH (plan §5.2): called from timeupdate/seek without
-  // re-running React effects or subscribing consumers to progress ticks.
+  // 70% stream PREFETCH (plan §5.2): only runs for Tier 3 html-audio so Tier 1
+  // YouTube IFrame playback never wastes /api/stream calls.
   const maybePrefetchNext = useCallback((currentSec: number) => {
+    if (activeEngineRef.current !== "html-audio") return;
     const s = stateRef.current;
     const { duration, currentIndex, queue, repeat, shuffle, shuffleOrder } = s;
     if (duration <= 0 || currentSec < 0.7 * duration) return;
@@ -885,13 +1232,21 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   // below (not here) so a track that fails /api/stream and auto-skips never
   // flashes both "Now playing" and "Skipped" simultaneously.
 
-  // Play/pause the underlying element when `playing` flips, except while a NEW
-  // stream is still being resolved/set (streamLoadingRef) — there the
-  // stream-resolution effect above owns playback start once the fresh src is
-  // bound. This prevents a NEXT/PLAY (which flips playing:true while the OLD src
-  // is still bound) from audibly starting the previous track during the load gap.
+  // Play/pause the active engine when `playing` flips, enforcing strict mutual
+  // exclusion so <audio> and YT.Player never play simultaneously.
   useEffect(() => {
     const audio = audioRef.current;
+    if (activeEngineRef.current === "youtube-iframe") {
+      if (audio && !audio.paused) audio.pause();
+      if (state.playing) {
+        ytPlay();
+      } else {
+        cancelPendingRecovery();
+        ytPause();
+      }
+      return;
+    }
+
     if (!audio) return;
     if (state.playing) {
       if (!streamLoadingRef.current && audio.paused) {
@@ -1116,9 +1471,18 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     cancelPendingRecovery();
     const s = stateRef.current;
     const audio = audioRef.current;
-    // If nothing is bound to <audio> yet (e.g. deferred queue restore, or
-    // paused queue removal), or the previous attempt errored, dispatch
-    // RETRY_STREAM to preserve the queue, mark playing:true, and resolve now.
+    if (
+      activeEngineRef.current === "youtube-iframe" &&
+      s.loadedTrack &&
+      iframeTrackRef.current?.id === s.loadedTrack.id &&
+      !s.error
+    ) {
+      dispatch({ type: "TOGGLE_PLAY" });
+      return;
+    }
+    // If nothing is bound yet (e.g. deferred queue restore, or paused queue
+    // removal), or the previous attempt errored, dispatch RETRY_STREAM to
+    // preserve the queue, mark playing:true, and start Tier 1 (or Tier 3).
     if (
       s.loadedTrack &&
       (s.error || !audio || !audio.hasAttribute("src") || boundTrackRef.current !== s.loadedTrack)
@@ -1138,35 +1502,39 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       const audio = audioRef.current;
       const dur =
         stateRef.current.duration ||
-        (audio && Number.isFinite(audio.duration) ? audio.duration : 0);
+        (activeEngineRef.current === "youtube-iframe"
+          ? ytGetDuration()
+          : audio && Number.isFinite(audio.duration)
+            ? audio.duration
+            : 0);
       const clamped =
         dur > 0 ? Math.min(Math.max(seconds, 0), dur) : Math.max(0, seconds);
-      if (audio) audio.currentTime = clamped;
+      if (activeEngineRef.current === "youtube-iframe") {
+        ytSeek(clamped);
+      } else if (audio) {
+        audio.currentTime = clamped;
+      }
       setProgress(clamped);
       maybePrefetchNext(clamped);
     },
     [cancelPendingRecovery, maybePrefetchNext],
   );
 
-  /**
-   * Manual "Next" tap. With repeat 'one' a plain NEXT would return the SAME
-   * index (computeForwardIndex keeps the current track), so the loadedTrack
-   * wouldn't change and the stream effect would never re-fire — a silent
-   * no-op. Mirror the repeat-one replay used in endedForwardRef/prev instead:
-   * reset the REAL audio cursor and the UI progress, then resume if we were
-   * playing. Do NOT dispatch NEXT in that branch. Otherwise fall through to
-   * the normal forward/radio path.
-   */
   const next = useCallback(() => {
     cancelPendingRecovery();
     consecutiveSkipsRef.current = 0;
     resumePositionRef.current = null;
     const s = stateRef.current;
     if (s.repeat === "one" && s.currentIndex >= 0) {
-      const audio = audioRef.current;
-      if (audio) {
-        audio.currentTime = 0;
-        if (s.playing && !audio.paused) void audio.play().catch(() => undefined);
+      if (activeEngineRef.current === "youtube-iframe") {
+        ytSeek(0);
+        if (s.playing) ytPlay();
+      } else {
+        const audio = audioRef.current;
+        if (audio) {
+          audio.currentTime = 0;
+          if (s.playing && !audio.paused) void audio.play().catch(() => undefined);
+        }
       }
       setProgress(0);
       return;
@@ -1174,21 +1542,21 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     forwardOrRadio();
   }, [cancelPendingRecovery, forwardOrRadio]);
 
-  /**
-   * Go to the previous track — or, if we're more than 3s into the current one,
-   * RESTART it from the beginning. The restart must reset the REAL audio cursor
-   * too: setting progress to 0 alone would leave <audio> playing forward.
-   */
   const prev = useCallback(() => {
     cancelPendingRecovery();
     consecutiveSkipsRef.current = 0;
     resumePositionRef.current = null;
     const s = stateRef.current;
-    const audio = audioRef.current;
     if (s.currentIndex >= 0 && getProgress() > 3) {
-      if (audio) {
-        audio.currentTime = 0;
-        if (s.playing && !audio.paused) void audio.play().catch(() => undefined);
+      if (activeEngineRef.current === "youtube-iframe") {
+        ytSeek(0);
+        if (s.playing) ytPlay();
+      } else {
+        const audio = audioRef.current;
+        if (audio) {
+          audio.currentTime = 0;
+          if (s.playing && !audio.paused) void audio.play().catch(() => undefined);
+        }
       }
       setProgress(0);
       return;
@@ -1312,18 +1680,19 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     // changes with the stored value on every future re-render.
   }, []);
 
-  // Push the loudness preference into the shared <audio> element whenever it
-  // changes. muted rides as `audio.muted` (independent of volume), so muting
-  // never loses the user's chosen gain.
+  // Push loudness preference to BOTH engines so switching tiers keeps volume seamless.
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio) return;
-    try {
-      audio.volume = state.volume;
-      audio.muted = state.muted;
-    } catch {
-      // Refused/unsupported assignment (odd embeds) should never crash the app.
+    if (audio) {
+      try {
+        audio.volume = state.volume;
+        audio.muted = state.muted;
+      } catch {
+        // Refused/unsupported assignment (odd embeds) should never crash the app.
+      }
     }
+    ytSetVolume(state.volume);
+    ytSetMuted(state.muted);
   }, [state.volume, state.muted]);
 
   // Persist volume/muted to localStorage. Wrapped so a blocked-storage browser
@@ -1395,9 +1764,10 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       isPreview: state.isPreview,
       volume: state.volume,
       muted: state.muted,
+      activeEngine,
       ...actions,
     };
-  }, [state, currentTrack, actions]);
+  }, [state, currentTrack, actions, activeEngine]);
 
   return (
     <PlayerActionsContext.Provider value={actions}>

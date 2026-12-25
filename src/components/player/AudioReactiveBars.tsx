@@ -8,7 +8,9 @@ import {
   resetAudioVisualProperties,
   setAudioVisualsContextActive,
   updateAudioVisualProperties,
+  updateProceduralAudioVisualProperties,
 } from "@/lib/client/audioVisuals";
+import { useActivePlaybackEngine } from "@/lib/client/playState";
 
 const BAR_COUNT = 24;
 
@@ -24,17 +26,25 @@ export default function AudioReactiveBars({
   const visible = usePageVisible();
   const reducedMotion = usePrefersReducedMotion();
   const artworkColor = useArtworkThemeColor();
+  const activeEngine = useActivePlaybackEngine();
+  const useProcedural = activeEngine === "youtube-iframe";
 
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    void setAudioVisualsContextActive(enabled && visible && playing);
+    void setAudioVisualsContextActive(!useProcedural && enabled && visible && playing);
     if (!enabled || !visible) {
       resetAudioVisualProperties(root);
       return;
     }
 
-    const paint = () => updateAudioVisualProperties(root);
+    const paint = () => {
+      if (useProcedural) {
+        updateProceduralAudioVisualProperties(root, performance.now() / 1000);
+      } else {
+        updateAudioVisualProperties(root);
+      }
+    };
     paint();
     // A static spectrum is useful for reduced-motion users. Otherwise, animate
     // only while audio is playing and the tab is visible.
@@ -50,7 +60,7 @@ export default function AudioReactiveBars({
     };
     frame = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(frame);
-  }, [enabled, playing, reducedMotion, visible]);
+  }, [enabled, playing, reducedMotion, visible, useProcedural]);
 
   return (
     <div
