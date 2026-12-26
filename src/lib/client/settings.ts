@@ -162,13 +162,21 @@ export function getSettings(): AppSettings {
 }
 
 export function setSettings(patch: Partial<AppSettings>): void {
-  if (patch.theme !== undefined && isTheme(patch.theme)) {
-    explicitThemeChoice = patch.theme;
+  let invalidThemePassed = false;
+  if (patch.theme !== undefined) {
+    if (isTheme(patch.theme)) {
+      explicitThemeChoice = patch.theme;
+    } else {
+      explicitThemeChoice = undefined;
+      invalidThemePassed = true;
+    }
   }
   const nextQuality = patch.quality ?? current.quality;
   const nextArtworkSize = patch.artworkSize ?? current.artworkSize;
   const nextRadio = patch.radio ?? current.radio;
-  const nextTheme = resolveTheme(explicitThemeChoice, getPrefersLight());
+  const nextTheme = invalidThemePassed
+    ? DEFAULT_THEME
+    : resolveTheme(explicitThemeChoice, getPrefersLight());
 
   current = {
     quality: nextQuality === "low" ? "low" : "best",
