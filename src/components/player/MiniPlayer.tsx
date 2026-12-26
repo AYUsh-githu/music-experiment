@@ -216,9 +216,8 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
           <Artwork track={currentTrack} size="h-11 w-11 rounded-md" eager />
         </div>
 
-        {/* Title + artist. `min-w-0` is load-bearing: without it a long title's
-            intrinsic width wins and pushes the transport row off the bar. */}
-        <div className="min-w-0 flex-1">
+        {/* Title + artist. Sensible minimum width prevents squeezing at 390px and ~1040px. */}
+        <div className="min-w-[110px] flex-1 sm:min-w-[150px]">
           <div className="flex min-w-0 items-center gap-1.5">
             {/* Long titles scroll in a marquee when they overflow; short titles
                 render static. The marquee measures its own container, so no
@@ -258,7 +257,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
             type="button"
             onClick={prev}
             aria-label="Previous track"
-            className="grid h-11 w-11 place-items-center rounded-full text-muted transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 hover:text-text"
+            className="hidden h-11 w-11 place-items-center rounded-full text-muted transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 hover:text-text sm:grid"
           >
             <SkipBack className="h-5 w-5" />
           </button>
@@ -298,9 +297,9 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
 
         {/* -------- right: volume, queue, expand -------- */}
         <div className="flex shrink-0 items-center gap-0.5">
-          {/* Desktop shuffle + repeat, directly in the bar on lg+ where there is
+          {/* Desktop shuffle + repeat, directly in the bar on xl+ where there is
               room; narrower layouts reach them through the overflow menu. */}
-          <div className="hidden items-center gap-0.5 lg:flex">
+          <div className="hidden items-center gap-0.5 xl:flex">
             <button
               type="button"
               onClick={toggleShuffle}
@@ -390,7 +389,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
           <VolumeSlider
             volume={isMuted ? 0 : volume}
             onChange={setVolume}
-            className="hidden w-24 md:flex"
+            className="hidden w-24 xl:flex"
           />
 
           <button
@@ -398,7 +397,7 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
             onClick={onOpenQueue}
             aria-label="Open queue"
             aria-expanded={drawerOpen}
-            className="relative grid h-11 w-11 place-items-center rounded-full text-muted transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 hover:text-text"
+            className="relative hidden h-11 w-11 place-items-center rounded-full text-muted transition-[color,transform] active:scale-[0.96] hover:bg-surface-2 hover:text-text sm:grid"
           >
             <Queue className="h-5 w-5" />
             {queue.length > 1 && (
@@ -417,9 +416,9 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
             <Expand className="h-5 w-5" />
           </button>
 
-          {/* Overflow "more" menu — repeat + shuffle for widths where the direct
+          {/* Overflow "more" menu — repeat + shuffle + mobile queue for widths where direct
               controls above are hidden. role=menuitemcheckbox semantics kept. */}
-          <div ref={moreRef} className="relative lg:hidden">
+          <div ref={moreRef} className="relative xl:hidden">
             <button
               ref={moreTriggerRef}
               type="button"
@@ -438,6 +437,22 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
                 aria-label="Playback options"
                 className="absolute bottom-full right-0 z-40 mb-2 w-52 rounded-xl border border-border bg-surface py-1.5 shadow-[var(--shadow-elev-4)]"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onOpenQueue();
+                  }}
+                  className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-sm text-text transition-colors hover:bg-surface-2 sm:hidden"
+                >
+                  <Queue className="h-5 w-5" /> Queue
+                  {queue.length > 1 && (
+                    <span className="ml-auto rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                      {queue.length}
+                    </span>
+                  )}
+                </button>
                 <button
                   type="button"
                   role="menuitemcheckbox"
