@@ -176,7 +176,7 @@ function TabRow({
 }) {
   return (
     <div
-      className="sonic-edge-fade relative flex items-end gap-1 border-b border-border"
+      className="sonic-edge-fade relative flex flex-nowrap items-end gap-1 overflow-x-auto border-b border-border pr-4"
       role="group"
       aria-label="Result sections"
     >
@@ -190,7 +190,7 @@ function TabRow({
             onClick={() => onScope(id)}
             aria-current={active ? "true" : undefined}
             className={cn(
-              "relative flex h-11 shrink-0 items-center gap-1.5 px-3 text-sm",
+              "relative flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-sm",
               "transition-colors duration-[var(--dur-micro)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
               active ? "font-semibold text-text" : "font-medium text-muted hover:text-text",
             )}

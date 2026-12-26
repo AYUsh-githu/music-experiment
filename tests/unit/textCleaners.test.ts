@@ -33,6 +33,10 @@ describe("text cleaners & match normalizers", () => {
       ["Queen - Bohemian Rhapsody (Official Video Remastered)", "Queen - Bohemian Rhapsody"],
       ["Naatu Naatu Full Video Song (Telugu) | RRR", "Naatu Naatu"],
       ["Full Video: Naatu Naatu Song (Telugu) | RRR Songs | NTR,Ram Charan", "Naatu Naatu"],
+      ["Training Season (Live from the Royal Albert Hall) [Official Performance Video]", "Training Season"],
+      ["Die For You (Remix / Lyric Video)", "Die For You"],
+      ['Kesariya (From "Brahmastra")', "Kesariya"],
+      ['Kesariya - From "Brahmastra"', "Kesariya"],
       ["Track (Part 2) Radio Mix", "Track (Part 2) Radio Mix"],
       ["   Plain Song   ", "Plain Song"],
       ["", ""],
@@ -73,6 +77,22 @@ describe("text cleaners & match normalizers", () => {
         "T-Series Telugu",
       ),
       { title: "Naatu Naatu", artist: "T-Series Telugu" },
+    );
+
+    assert.deepEqual(
+      parseYouTubeMetadata(
+        "Arijit Singh - Kesariya (Official Video)",
+        "Sony Music India",
+      ),
+      { title: "Kesariya", artist: "Arijit Singh" },
+    );
+
+    assert.deepEqual(
+      parseYouTubeMetadata(
+        "Hans Zimmer - Cornfield Chase (Audio)",
+        "WaterTower Music",
+      ),
+      { title: "Cornfield Chase", artist: "Hans Zimmer" },
     );
 
     // Hans Zimmer - Time (Official Audio) produces clean query for Saavn/iTunes

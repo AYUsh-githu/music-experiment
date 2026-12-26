@@ -22,7 +22,6 @@ import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import { usePlayer } from "@/lib/client/PlayerContext";
 import { usePlayerProgress } from "@/lib/client/progressStore";
 import Artwork from "@/components/track/Artwork";
-import Marquee from "@/components/ui/Marquee";
 import ProgressBar from "./ProgressBar";
 import QueueFilmstrip from "./QueueFilmstrip";
 import VolumeSlider from "./VolumeSlider";
@@ -216,23 +215,23 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
           <Artwork track={currentTrack} size="h-11 w-11 rounded-md" eager />
         </div>
 
-        {/* Title + artist. Sensible minimum width prevents squeezing at 390px and ~1040px. */}
-        <div className="min-w-[110px] flex-1 sm:min-w-[150px]">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {/* Long titles scroll in a marquee when they overflow; short titles
-                render static. The marquee measures its own container, so no
-                width plumbing is needed here. */}
-            <Marquee
-              text={currentTrack.title}
-              className="min-w-0 flex-1 text-sm font-medium text-text"
-            />
+        {/* Title + artist. Always left-aligned and truncated cleanly so leading
+            characters never clip across 390px–1440px+ viewports. */}
+        <div className="min-w-0 flex-1 text-left sm:min-w-[150px]">
+          <div className="flex min-w-0 items-center justify-start gap-1.5">
+            <p
+              className="min-w-0 flex-1 truncate text-left text-sm font-medium text-text"
+              title={currentTrack.title}
+            >
+              {currentTrack.title}
+            </p>
             {isPreview && (
               <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold lowercase leading-none text-muted">
                 Preview&nbsp;(30s)
               </span>
             )}
           </div>
-          <p className="truncate text-xs text-muted" title={currentTrack.artist}>
+          <p className="truncate text-left text-xs text-muted" title={currentTrack.artist}>
             {currentTrack.artist}
           </p>
         </div>

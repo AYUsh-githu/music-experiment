@@ -507,7 +507,7 @@ export default function HomeView() {
             <h2 id="home-moods-heading" className="mb-3 flex items-center gap-2 text-lg font-bold text-text"><Waveform className="h-5 w-5 text-accent-2" /> Mood vibes</h2>
             <div className="grid grid-cols-2 gap-2.5">
               {HOME_MOODS.map((mood) => (
-                <Link key={mood.title} href={`/search?q=${encodeURIComponent(mood.query)}`} className={`group relative flex min-h-[92px] flex-col justify-end overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br ${mood.wash} p-3 transition-transform hover:-translate-y-0.5 active:scale-[0.98]`}>
+                <Link key={mood.title} href={`/search?q=${encodeURIComponent(mood.query)}`} className={`group relative flex h-full min-h-[92px] w-full flex-col justify-end overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br ${mood.wash} p-3 transition-transform hover:-translate-y-0.5 active:scale-[0.98]`}>
                   <span aria-hidden className="absolute right-2 top-1 text-3xl opacity-80 transition-transform group-hover:scale-110">{mood.emoji}</span>
                   <span className="font-bold text-white">{mood.title}</span>
                   <span className="text-[11px] text-white/75">{mood.subtitle}</span>

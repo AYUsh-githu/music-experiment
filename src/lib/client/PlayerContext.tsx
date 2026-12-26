@@ -69,6 +69,11 @@ import {
   initialState,
   reducer,
 } from "./playerReducer";
+import {
+  createHistoryRecordState,
+  markPlayEventRecorded,
+  shouldRecordPlayEvent,
+} from "./historyGuard";
 
 /* -------------------------------------------------------------------------- */
 /* State & persistence helpers                                                */
@@ -319,7 +324,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   // whenever the target track changes so a genuinely new track records again.
   // WHY a ref (not state): it must be read/written from a stable DOM listener
   // without triggering re-renders, and it never needs to drive the UI.
-  const recordedPlayIdRef = useRef<string | null>(null);
+  const historyRecordRef = useRef(createHistoryRecordState());
 
   // Clear all prefetched URLs when the user switches playback quality so a
   // previously prefetched Best/Low URL can never be served under the new tier.
@@ -367,8 +372,8 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   useEffect(() => {
     cancelPendingRecovery();
     trackAttemptRef.current = 0;
-    if (state.loadedTrack && recordedPlayIdRef.current !== state.loadedTrack.id) {
-      recordedPlayIdRef.current = null;
+    if (state.loadedTrack && historyRecordRef.current.lastTrackId !== state.loadedTrack.id) {
+      historyRecordRef.current = createHistoryRecordState();
     }
     if (
       resumePositionRef.current &&
@@ -774,8 +779,15 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
             lastNowPlayingIdRef.current = s.loadedTrack.id;
             toast.info(`Now playing: ${s.loadedTrack.title}`);
           }
-          if (s.loadedTrack && recordedPlayIdRef.current !== s.loadedTrack.id) {
-            recordedPlayIdRef.current = s.loadedTrack.id;
+          if (
+            s.loadedTrack &&
+            shouldRecordPlayEvent(historyRecordRef.current, s.loadedTrack.id, sessionId)
+          ) {
+            historyRecordRef.current = markPlayEventRecorded(
+              historyRecordRef.current,
+              s.loadedTrack.id,
+              sessionId,
+            );
             restoredPlayingIdRef.current = null;
             void recordPlay(s.loadedTrack).catch(() => undefined);
             try {
@@ -783,6 +795,11 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
             } catch {
               // ignore
             }
+          }
+        } else if (ytState === YT_STATE.BUFFERING) {
+          // Actively buffering — extend watchdog instead of timing out prematurely.
+          if (iframeStartTimerRef.current !== null) {
+            startIframeWatchdog(curTrack, sessionId);
           }
         } else if (ytState === YT_STATE.PAUSED) {
           if (iframeProgressTimerRef.current !== null) {
@@ -806,7 +823,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     return () => {
       clearIframeTimers();
     };
-  }, [clearIframeTimers]);
+  }, [clearIframeTimers, startIframeWatchdog]);
 
   // Tracks which loadedTrack object + streamAttempt are currently bound to
   // audioRef.current. Used to distinguish "pause/resume an already-bound track"
@@ -1291,6 +1308,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       }
     };
     const onLoadedMetadata = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        dispatch({ type: "SET_DURATION", duration: audio.duration });
+      }
       const pending = resumePositionRef.current;
       const curTrack = stateRef.current.loadedTrack;
       if (!pending || !curTrack || pending.trackId !== curTrack.id) return;
@@ -1311,18 +1331,18 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       }
     };
     const onDurationChange = () => {
-      if (Number.isFinite(audio.duration)) dispatch({ type: "SET_DURATION", duration: audio.duration });
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        dispatch({ type: "SET_DURATION", duration: audio.duration });
+      }
     };
     const onPlaying = () => {
       trackAttemptRef.current = 0;
       consecutiveSkipsRef.current = 0;
       dispatch({ type: "SET_READY" });
-      // A real playback start just occurred — record it in history. This is the
-      // one reliable point where the track has an id AND is audibly playing.
-      // The ref guard prevents it firing for the same start more than once
-      // (e.g. resume or a re-fired event). recordPlay is async + internally
-      // guarded, and wrapped in try/catch so a history write can NEVER break
-      // playback (worst case the play simply isn't logged).
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        dispatch({ type: "SET_DURATION", duration: audio.duration });
+      }
+      setProgress(Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
       const s = stateRef.current;
       if (
         s.loadedTrack &&
@@ -1333,22 +1353,30 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         lastNowPlayingIdRef.current = s.loadedTrack.id;
         toast.info(`Now playing: ${s.loadedTrack.title}`);
       }
-      if (s.loadedTrack && recordedPlayIdRef.current !== s.loadedTrack.id) {
-        recordedPlayIdRef.current = s.loadedTrack.id;
-        // A genuine user-initiated play just happened, so the reload-restore
-        // "now playing" suppression (restoredPlayingIdRef) no longer applies — the
-        // same track re-arriving later should announce normally again. Clearing
-        // it here means only the very first silent resume is suppressed.
+      const sessionId = playSessionIdRef.current;
+      if (
+        s.loadedTrack &&
+        shouldRecordPlayEvent(historyRecordRef.current, s.loadedTrack.id, sessionId)
+      ) {
+        historyRecordRef.current = markPlayEventRecorded(
+          historyRecordRef.current,
+          s.loadedTrack.id,
+          sessionId,
+        );
         restoredPlayingIdRef.current = null;
         void recordPlay(s.loadedTrack).catch(() => undefined);
-        // Broadcast so "recently played" surfaces refresh immediately (defect 9).
-        // A play just entered history — the Home shelf should re-read from
-        // IndexedDB rather than wait for the next mount.
         try {
           window.dispatchEvent(new Event(LIBRARY_UPDATED_EVENT));
         } catch {
           // Custom events are universally supported; this is belt-and-braces.
         }
+      }
+    };
+    const onPause = () => {
+      if (activeEngineRef.current !== "html-audio") return;
+      if (streamLoadingRef.current || audio.ended || !audio.hasAttribute("src")) return;
+      if (stateRef.current.playing && audio.paused && audio.readyState >= 2) {
+        dispatch({ type: "TOGGLE_PLAY" });
       }
     };
     const onError = () => {
@@ -1384,6 +1412,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     audio.addEventListener("loadedmetadata", onLoadedMetadata);
     audio.addEventListener("durationchange", onDurationChange);
     audio.addEventListener("playing", onPlaying);
+    audio.addEventListener("pause", onPause);
     audio.addEventListener("error", onError);
     audio.addEventListener("ended", onEnded);
     return () => {
@@ -1391,6 +1420,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       audio.removeEventListener("loadedmetadata", onLoadedMetadata);
       audio.removeEventListener("durationchange", onDurationChange);
       audio.removeEventListener("playing", onPlaying);
+      audio.removeEventListener("pause", onPause);
       audio.removeEventListener("error", onError);
       audio.removeEventListener("ended", onEnded);
     };
