@@ -210,10 +210,10 @@ function ContinuePlaybackBar({
 }
 
 const HOME_MOODS = [
-  { title: "Focus", subtitle: "Deep work mode", emoji: "⌖", wash: "from-sky-500/40 to-blue-950/80" },
-  { title: "Chill", subtitle: "Relax & unwind", emoji: "✿", wash: "from-violet-500/40 to-indigo-950/80" },
-  { title: "Energy", subtitle: "Get moving", emoji: "⚡", wash: "from-orange-500/50 to-rose-950/80" },
-  { title: "Late night", subtitle: "Dream bigger", emoji: "☾", wash: "from-blue-500/40 to-slate-950/80" },
+  { title: "Focus", subtitle: "Deep work mode", query: "focus instrumental study music", emoji: "⌖", wash: "from-sky-500/40 to-blue-950/80" },
+  { title: "Chill", subtitle: "Relax & unwind", query: "chill acoustic songs", emoji: "✿", wash: "from-violet-500/40 to-indigo-950/80" },
+  { title: "Energy", subtitle: "Get moving", query: "upbeat workout hits", emoji: "⚡", wash: "from-orange-500/50 to-rose-950/80" },
+  { title: "Late night", subtitle: "Dream bigger", query: "late night r&b vibes", emoji: "☾", wash: "from-blue-500/40 to-slate-950/80" },
 ];
 
 export default function HomeView() {
@@ -507,7 +507,7 @@ export default function HomeView() {
             <h2 id="home-moods-heading" className="mb-3 flex items-center gap-2 text-lg font-bold text-text"><Waveform className="h-5 w-5 text-accent-2" /> Mood vibes</h2>
             <div className="grid grid-cols-2 gap-2.5">
               {HOME_MOODS.map((mood) => (
-                <Link key={mood.title} href="/search" className={`group relative flex min-h-[92px] flex-col justify-end overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br ${mood.wash} p-3 transition-transform hover:-translate-y-0.5 active:scale-[0.98]`}>
+                <Link key={mood.title} href={`/search?q=${encodeURIComponent(mood.query)}`} className={`group relative flex min-h-[92px] flex-col justify-end overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br ${mood.wash} p-3 transition-transform hover:-translate-y-0.5 active:scale-[0.98]`}>
                   <span aria-hidden className="absolute right-2 top-1 text-3xl opacity-80 transition-transform group-hover:scale-110">{mood.emoji}</span>
                   <span className="font-bold text-white">{mood.title}</span>
                   <span className="text-[11px] text-white/75">{mood.subtitle}</span>

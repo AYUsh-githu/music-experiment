@@ -55,7 +55,8 @@
  * queues that playlist's own tracks; an artist or album row runs a real SEARCH
  * for the name, because a group is not a track and has nothing honest to play.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import type { SearchResponse, Track } from "@/lib/types";
 import { getApiUrl } from "@/lib/api";
 import EmptyState, { AlertIcon } from "@/components/ui/EmptyState";
@@ -189,8 +190,27 @@ function parseRecent(raw: string | null): string[] {
 }
 
 export default function SearchPage() {
-  const [query, setQuery] = useState("");
+  return (
+    <Suspense
+      fallback={
+        <section className="mx-auto max-w-5xl space-y-6 pb-8 pt-2">
+          <div className="h-14 rounded-full bg-surface-2 animate-pulse" />
+        </section>
+      }
+    >
+      <SearchPageContent />
+    </Suspense>
+  );
+}
+
+function SearchPageContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const urlQuery = (searchParams.get("q") ?? "").trim();
+  const [query, setQuery] = useState(urlQuery);
   const debouncedQuery = useDebouncedValue(query, 350);
+  const lastSyncedUrlRef = useRef<string>(urlQuery);
+  const lastAppliedUrlRef = useRef<string>(urlQuery);
   const [status, setStatus] = useState<Status>({ phase: "idle" });
   const [tracks, setTracks] = useState<Track[]>([]);
   // Recent searches (§4.2): empty during SSR/first render, filled after mount.
@@ -545,6 +565,36 @@ export default function SearchPage() {
     // Keep the caret where the user was working.
     inputRef.current?.focus();
   }, []);
+
+  // Apply external URL `?q=` changes (e.g. navigating from a mood card link).
+  useEffect(() => {
+    if (urlQuery === lastAppliedUrlRef.current) return;
+    lastAppliedUrlRef.current = urlQuery;
+    lastSyncedUrlRef.current = urlQuery;
+    queueMicrotask(() => {
+      setQuery(urlQuery);
+      if (urlQuery) {
+        setSubmitted(urlQuery);
+        setSubmitKey((k) => k + 1);
+      } else {
+        abortRef.current?.abort();
+        setSubmitted("");
+        setTracks([]);
+        setStatus({ phase: "idle" });
+      }
+    });
+  }, [urlQuery]);
+
+  // Sync the active query back to `/search?q=` without adding noisy history entries.
+  useEffect(() => {
+    const trimmed = (submitted || debouncedQuery).trim();
+    if (trimmed === lastSyncedUrlRef.current) return;
+    lastSyncedUrlRef.current = trimmed;
+    lastAppliedUrlRef.current = trimmed;
+    router.replace(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search", {
+      scroll: false,
+    });
+  }, [debouncedQuery, submitted, router]);
 
   // Result rows after the only filter `/api/search` can honestly answer: the
   // ~30s iTunes preview rows (`isPreview`). Track has no result `type`, so
