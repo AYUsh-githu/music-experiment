@@ -692,6 +692,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
               const alt = pickAlternateEmbeddableTrack(
                 data.results,
                 iframeTriedIdsRef.current,
+                track,
               );
               if (alt) {
                 iframeTriedIdsRef.current.add(alt.videoId);

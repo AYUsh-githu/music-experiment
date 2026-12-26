@@ -11,6 +11,7 @@
  * can verify every transition and mutual-exclusion invariant directly.
  */
 import type { Track } from "@/lib/types";
+import { scoreCandidate } from "@/lib/shared/match";
 
 export type PlaybackEngine = "youtube-iframe" | "html-audio";
 
@@ -165,20 +166,34 @@ export function decideNextWaterfallStep(
 }
 
 /**
- * Picks the first alternate YouTube search result whose videoId has not
- * already been attempted in this track session.
+ * Picks the highest-scoring alternate YouTube search result whose videoId has
+ * not already been attempted AND passes `scoreCandidate` when `sourceTrack` is
+ * provided (preventing unrelated songs from playing on embed fallback).
  */
 export function pickAlternateEmbeddableTrack(
   candidates: readonly Track[],
   triedVideoIds: ReadonlySet<string>,
+  sourceTrack?: Pick<Track, "title" | "artist" | "duration">,
 ): { videoId: string; track: Track } | null {
+  let best: { videoId: string; track: Track; score: number } | null = null;
   for (const cand of candidates) {
     const vid = extractYouTubeVideoId(cand);
     if (!vid) continue;
     if (triedVideoIds.has(vid)) continue;
-    return { videoId: vid, track: cand };
+    if (!sourceTrack) {
+      return { videoId: vid, track: cand };
+    }
+    const decision = scoreCandidate(sourceTrack, {
+      title: cand.title,
+      artist: cand.artist,
+      duration: cand.duration,
+    });
+    if (!decision.accepted) continue;
+    if (!best || decision.score > best.score) {
+      best = { videoId: vid, track: cand, score: decision.score };
+    }
   }
-  return null;
+  return best ? { videoId: best.videoId, track: best.track } : null;
 }
 
 /** Builds a clean search query targeting embeddable topic/audio uploads. */

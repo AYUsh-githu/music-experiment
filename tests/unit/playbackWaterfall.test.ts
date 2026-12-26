@@ -192,6 +192,31 @@ describe("playbackWaterfall (3-tier YouTube IFrame -> alt retry -> HTML5 audio)"
     );
   });
 
+  it("rejects mismatched songs and allows label-channel uploads via scoreCandidate", () => {
+    const sourceTrack = makeYtTrack("origId123", "Blinding Lights", "The Weeknd");
+    const wrongSong = makeYtTrack("wrongId123", "Completely Different Song", "Someone Else");
+    const rightSong = makeYtTrack("rightId456", "Blinding Lights (Audio)", "The Weeknd - Topic");
+
+    assert.equal(
+      pickAlternateEmbeddableTrack([wrongSong], new Set(["origId123"]), sourceTrack),
+      null,
+    );
+    assert.equal(
+      pickAlternateEmbeddableTrack([wrongSong, rightSong], new Set(["origId123"]), sourceTrack)
+        ?.videoId,
+      "rightId456",
+    );
+
+    // Label channel upload matches on title + duration.
+    const labelSource = makeYtTrack("labelOrig1", "Kesariya", "Sony Music India");
+    const realArtistUpload = makeYtTrack("arijitAlt1", "Kesariya", "Arijit Singh");
+    assert.equal(
+      pickAlternateEmbeddableTrack([realArtistUpload], new Set(["labelOrig1"]), labelSource)
+        ?.videoId,
+      "arijitAlt1",
+    );
+  });
+
   it("enforces mutual exclusion between YouTube IFrame and HTML5 audio", () => {
     assert.deepEqual(planMutualExclusion("youtube-iframe"), {
       pauseHtmlAudio: true,
