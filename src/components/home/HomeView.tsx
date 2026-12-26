@@ -528,7 +528,7 @@ export default function HomeView() {
           </section>
         </aside>
       </div>
-      <footer className="mt-8 border-t border-border pt-4 text-[11px] leading-relaxed text-muted">For personal testing/education only. Sources are public; not affiliated with YouTube/Deezer/Saavn.</footer>
+      <footer className="mt-8 border-t border-border pt-4 text-[11px] leading-relaxed text-muted">For personal testing/education only. Playback uses the official YouTube IFrame Player with iTunes 30-second preview fallbacks; search uses youtubei.js (unofficial interface). Not affiliated with YouTube or Apple.</footer>
     </div>
   );
 }

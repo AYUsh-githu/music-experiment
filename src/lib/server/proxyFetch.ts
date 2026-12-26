@@ -1,12 +1,6 @@
 /**
  * Resilient upstream fetch, transient network retry, redirect validation,
- * network defaults, and HLS 1-segment lookahead prefetching for `/api/proxy`.
- *
- * WHY a separate pure-ish module:
- *  - Next.js 16 Route Handlers (`route.ts`) may only export HTTP methods and
- *    segment config constants. Keeping helpers here lets unit tests exercise
- *    retry classification, backoff, abort short-circuiting, and HLS lookahead
- *    prefetch directly without spawning HTTP servers.
+ * and network defaults for `/api/proxy`.
  */
 import * as dns from "node:dns";
 import * as net from "node:net";
@@ -31,11 +25,7 @@ const RETRYABLE_NETWORK_CODES = new Set([
 
 const NET_DEFAULTS_KEY = "__sonic_proxy_net_configured_v1__";
 
-/**
- * Configures Node DNS / Happy Eyeballs defaults once per process so dual-stack
- * Windows hosts do not spend 10s stalling on broken IPv6 routes to
- * `*.googlevideo.com`. Safe no-op on runtimes without these setters.
- */
+/** Configures IPv4-first DNS / Happy Eyeballs once per process. */
 export function configureProxyNetworkDefaults(): void {
   const g = globalThis as Record<string, unknown>;
   if (g[NET_DEFAULTS_KEY]) return;
@@ -67,8 +57,7 @@ function readErrorStringProp(obj: object, key: string): string | undefined {
 
 /**
  * Classifies whether a thrown error represents a transient TCP/DNS/socket
- * failure eligible for retry. Explicitly rejects `AbortError` (client cancels /
- * outer deadline aborts) and non-network exceptions.
+ * failure eligible for retry. Rejects `AbortError` and non-network exceptions.
  */
 export function isRetryableNetworkError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -159,12 +148,8 @@ export type ValidatedRedirectResult =
 
 /**
  * Performs a `fetch(..., { redirect: "manual" })` with bounded per-attempt
- * connect/header timeout and transient network retry, while preserving strict
- * `proxyPolicy` validation on the initial URL and every redirect `Location`.
- *
- * - Never retries policy rejections (`400`), client aborts (`outerSignal`),
- *   or non-retryable errors.
- * - Throws immediately if `outerSignal` aborts before, during, or between attempts.
+ * timeout and transient network retry, while enforcing `proxyPolicy` on the
+ * initial URL and every redirect `Location`.
  */
 export async function fetchWithValidatedRedirects(
   initialUrl: URL,
@@ -285,107 +270,4 @@ export async function fetchWithValidatedRedirects(
   }
 
   return { ok: false, kind: "proxy_failed", status: 502 };
-}
-
-export interface HlsSegmentPrefetcher {
-  pullSegment: (index: number) => Promise<Uint8Array>;
-  prefetch: (index: number) => void;
-  cancel: () => void;
-}
-
-/**
- * Coordinates 1-segment lookahead prefetching for HLS ADTS streaming while
- * tracking active segment AbortControllers so stream cancellation leaves zero
- * leaked upstream requests or unhandled promise rejections.
- */
-export function createHlsSegmentPrefetcher(
-  totalSegments: number,
-  loadSegment: (index: number, signal: AbortSignal) => Promise<Uint8Array>,
-  outerSignal?: AbortSignal,
-): HlsSegmentPrefetcher {
-  let cancelled = false;
-  let activeAbort: AbortController | null = null;
-  let prefetched: {
-    index: number;
-    promise: Promise<Uint8Array>;
-    abort: () => void;
-  } | null = null;
-
-  const linkSignal = (local: AbortController): AbortSignal =>
-    outerSignal ? AbortSignal.any([outerSignal, local.signal]) : local.signal;
-
-  const startLoad = (index: number) => {
-    const local = new AbortController();
-    const signal = linkSignal(local);
-    let promise: Promise<Uint8Array>;
-    try {
-      promise = loadSegment(index, signal);
-    } catch (err) {
-      promise = Promise.reject(err);
-    }
-    // Prevent Node UnhandledPromiseRejection if a speculative prefetch fails or
-    // is aborted before `pullSegment(index)` awaits it.
-    void promise.catch(() => undefined);
-    return {
-      promise,
-      local,
-      abort: () => local.abort(),
-    };
-  };
-
-  const prefetch = (index: number): void => {
-    if (cancelled || outerSignal?.aborted) return;
-    if (index < 0 || index >= totalSegments) return;
-    if (prefetched) return;
-    const entry = startLoad(index);
-    prefetched = {
-      index,
-      promise: entry.promise,
-      abort: entry.abort,
-    };
-  };
-
-  const pullSegment = async (index: number): Promise<Uint8Array> => {
-    if (cancelled || outerSignal?.aborted) {
-      throw makeAbortError(outerSignal);
-    }
-
-    let promise: Promise<Uint8Array>;
-    if (prefetched && prefetched.index === index) {
-      const hit = prefetched;
-      prefetched = null;
-      const local = new AbortController();
-      local.signal.addEventListener("abort", () => hit.abort(), { once: true });
-      activeAbort = local;
-      promise = hit.promise;
-    } else {
-      if (prefetched) {
-        prefetched.abort();
-        prefetched = null;
-      }
-      const started = startLoad(index);
-      activeAbort = started.local;
-      promise = started.promise;
-    }
-
-    try {
-      const bytes = await promise;
-      if (!cancelled && !outerSignal?.aborted && index + 1 < totalSegments) {
-        prefetch(index + 1);
-      }
-      return bytes;
-    } finally {
-      activeAbort = null;
-    }
-  };
-
-  const cancel = (): void => {
-    cancelled = true;
-    activeAbort?.abort();
-    activeAbort = null;
-    prefetched?.abort();
-    prefetched = null;
-  };
-
-  return { pullSegment, prefetch, cancel };
 }

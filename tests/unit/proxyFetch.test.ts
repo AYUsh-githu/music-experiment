@@ -5,7 +5,6 @@ import { streamCache } from "@/lib/server/cache";
 import { loadProxyPolicy } from "@/lib/server/proxyPolicy";
 import {
   configureProxyNetworkDefaults,
-  createHlsSegmentPrefetcher,
   fetchWithValidatedRedirects,
   isRetryableNetworkError,
 } from "@/lib/server/proxyFetch";
@@ -40,7 +39,6 @@ describe("proxyFetch", () => {
     const agg = new AggregateError([codeError("ECONNREFUSED")], "All failed");
     assert.equal(isRetryableNetworkError(agg), true);
 
-    // AbortError must NEVER be retried.
     const abortErr = new DOMException("The operation was aborted", "AbortError");
     assert.equal(isRetryableNetworkError(abortErr), false);
     assert.equal(
@@ -72,7 +70,7 @@ describe("proxyFetch", () => {
     };
 
     const res = await fetchWithValidatedRedirects(
-      new URL("https://rr1---sn-test.googlevideo.com/videoplayback"),
+      new URL("https://audio-ssl.itunes.apple.com/preview.m4a"),
       {},
       policy,
       {
@@ -104,7 +102,7 @@ describe("proxyFetch", () => {
     };
 
     const exhausted = await fetchWithValidatedRedirects(
-      new URL("https://rr2---sn-test.googlevideo.com/videoplayback"),
+      new URL("https://audio-ssl.itunes.apple.com/preview.m4a"),
       {},
       policy,
       {
@@ -121,10 +119,9 @@ describe("proxyFetch", () => {
     });
     assert.equal(calls, 3);
 
-    // 403 HTTP status is returned immediately without retry.
     let statusCalls = 0;
     const forbiddenHttp = await fetchWithValidatedRedirects(
-      new URL("https://rr2---sn-test.googlevideo.com/videoplayback"),
+      new URL("https://audio-ssl.itunes.apple.com/preview.m4a"),
       {},
       policy,
       {
@@ -138,7 +135,6 @@ describe("proxyFetch", () => {
     if (forbiddenHttp.ok) assert.equal(forbiddenHttp.response.status, 403);
     assert.equal(statusCalls, 1);
 
-    // Disallowed initial host fails SSRF policy before touching fetch.
     let ssrfCalls = 0;
     const blocked = await fetchWithValidatedRedirects(
       new URL("https://evil.example/payload"),
@@ -154,10 +150,9 @@ describe("proxyFetch", () => {
     assert.deepEqual(blocked, { ok: false, kind: "forbidden", status: 400 });
     assert.equal(ssrfCalls, 0);
 
-    // Redirect hop to a disallowed host is blocked immediately without retrying.
     let redirCalls = 0;
     const badRedir = await fetchWithValidatedRedirects(
-      new URL("https://rr2---sn-test.googlevideo.com/start"),
+      new URL("https://audio-ssl.itunes.apple.com/start"),
       {},
       policy,
       {
@@ -197,7 +192,7 @@ describe("proxyFetch", () => {
     };
 
     const res = await fetchWithValidatedRedirects(
-      new URL("https://rr3---sn-test.googlevideo.com/videoplayback"),
+      new URL("https://audio-ssl.itunes.apple.com/preview.m4a"),
       {},
       policy,
       {
@@ -226,7 +221,7 @@ describe("proxyFetch", () => {
     await assert.rejects(
       () =>
         fetchWithValidatedRedirects(
-          new URL("https://rr4---sn-test.googlevideo.com/videoplayback"),
+          new URL("https://audio-ssl.itunes.apple.com/preview.m4a"),
           {},
           policy,
           {
@@ -241,12 +236,11 @@ describe("proxyFetch", () => {
     );
     assert.equal(calls, 1);
 
-    // Pre-aborted signal never calls fetch at all.
     let preCalls = 0;
     await assert.rejects(
       () =>
         fetchWithValidatedRedirects(
-          new URL("https://rr4---sn-test.googlevideo.com/videoplayback"),
+          new URL("https://audio-ssl.itunes.apple.com/preview.m4a"),
           {},
           policy,
           {
@@ -262,48 +256,14 @@ describe("proxyFetch", () => {
     assert.equal(preCalls, 0);
   });
 
-  it("prefetches 1 HLS segment ahead and aborts cleanly on cancel", async () => {
-    const started: number[] = [];
-    const abortedIndices: number[] = [];
-    let releaseSeg2: (() => void) | null = null;
-
-    const prefetcher = createHlsSegmentPrefetcher(4, (idx, signal) => {
-      started.push(idx);
-      if (idx === 2) {
-        return new Promise<Uint8Array>((resolve, reject) => {
-          releaseSeg2 = () => resolve(new Uint8Array([idx]));
-          signal.addEventListener(
-            "abort",
-            () => {
-              abortedIndices.push(idx);
-              reject(new DOMException("cancelled", "AbortError"));
-            },
-            { once: true },
-          );
-        });
-      }
-      return Promise.resolve(new Uint8Array([idx, idx + 10]));
-    });
-
-    prefetcher.prefetch(1);
-    assert.deepEqual(started, [1]);
-
-    // Pulling segment 1 consumes the prefetched promise and automatically starts segment 2.
-    const seg1 = await prefetcher.pullSegment(1);
-    assert.deepEqual(Array.from(seg1), [1, 11]);
-    assert.deepEqual(started, [1, 2]);
-
-    // Cancel before segment 2 completes; must abort segment 2 with no unhandled rejection.
-    prefetcher.cancel();
-    assert.deepEqual(abortedIndices, [2]);
-    assert.equal(typeof releaseSeg2, "function");
-  });
-
   it("invalidates streamCache entry via ck when /api/proxy returns 502 after exhausted retries", async () => {
     configureProxyNetworkDefaults();
 
     const cacheKey = "stream:yt:proxy_evict_test:best";
-    streamCache.set(cacheKey, JSON.stringify({ url: "/api/proxy?test=1", format: "audio/aac", expiresSec: 600 }));
+    streamCache.set(
+      cacheKey,
+      JSON.stringify({ url: "/api/proxy?test=1", format: "audio/x-m4a", expiresSec: 600 }),
+    );
     assert.ok(streamCache.get(cacheKey));
 
     const prevOrigins = process.env.SONIC_PROXY_TEST_ORIGINS;
@@ -322,9 +282,9 @@ describe("proxyFetch", () => {
       const reqUrl =
         "http://127.0.0.1:3000/api/proxy" +
         `?host=${encodeURIComponent("http://127.0.0.1:4199")}` +
-        `&path=${encodeURIComponent("/stream.aac")}` +
+        `&path=${encodeURIComponent("/stream.m4a")}` +
         "&params=" +
-        `&mime=${encodeURIComponent("audio/aac")}` +
+        `&mime=${encodeURIComponent("audio/x-m4a")}` +
         `&ck=${encodeURIComponent(cacheKey)}`;
 
       const response = await GET(new NextRequest(reqUrl));
@@ -376,7 +336,7 @@ describe("proxyFetch", () => {
       const baseReq =
         "http://127.0.0.1:3000/api/proxy" +
         `?host=${encodeURIComponent("http://127.0.0.1:4198")}` +
-        `&path=${encodeURIComponent("/videoplayback")}` +
+        `&path=${encodeURIComponent("/preview.m4a")}` +
         "&params=" +
         `&mime=${encodeURIComponent("audio/mp4")}`;
 

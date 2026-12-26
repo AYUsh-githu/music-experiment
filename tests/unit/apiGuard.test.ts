@@ -7,6 +7,7 @@ import {
   consumeRateLimit,
   createRateLimiterStore,
   evaluateApiRequest,
+  isAllowedAuthority,
   isAllowedCorsOrigin,
   loadApiGuardConfig,
   parseAuthority,
@@ -122,6 +123,15 @@ describe("apiGuard Host / Origin / Sec-Fetch-Site validation", () => {
       evaluateApiRequest({ path: "/api/stream", host: "evil.vercel.app" }, vercelCfg).allow,
       false,
     );
+
+    const normalizedCfg = loadApiGuardConfig({
+      VERCEL: "1",
+      VERCEL_PROJECT_PRODUCTION_URL: "https://music-experiment.vercel.app/",
+      VERCEL_URL: "https://preview-abc.vercel.app/some/path",
+    });
+    assert.equal(isAllowedAuthority("music-experiment.vercel.app", normalizedCfg), true);
+    assert.equal(isAllowedAuthority("preview-abc.vercel.app", normalizedCfg), true);
+    assert.equal(isAllowedAuthority("evil.example.com", normalizedCfg), false);
   });
 
   it("checks Origin and Sec-Fetch-Site headers strictly when present", () => {

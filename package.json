@@ -16,12 +16,9 @@
     "test": "node scripts/run-tests.mjs",
     "test:live": "node scripts/run-tests.mjs --live",
     "check": "next typegen && tsc --noEmit && npm run lint && npm test",
-    "qa": "tsx scripts/qa-logic.ts && tsx scripts/qa-match.ts && tsx scripts/qa-inflight.ts && tsx scripts/qa-querycache.ts && tsx scripts/qa-shortcuts.ts && tsx scripts/qa-queue.ts && tsx scripts/qa-favorites.ts && tsx scripts/qa-recovery.ts && tsx scripts/qa-lyrics.ts && tsx scripts/qa-ytdlp.ts",
+    "qa": "tsx scripts/qa-logic.ts && tsx scripts/qa-match.ts && tsx scripts/qa-inflight.ts && tsx scripts/qa-querycache.ts && tsx scripts/qa-shortcuts.ts && tsx scripts/qa-queue.ts && tsx scripts/qa-favorites.ts && tsx scripts/qa-recovery.ts && tsx scripts/qa-lyrics.ts",
     "qa:quality": "node scripts/qa-quality.mjs",
-    "perf:baseline": "node scripts/perf-baseline.mjs",
-    "bench:sources": "tsx scripts/bench-sources.ts",
-    "ytdlp:doctor": "node scripts/ytdlp.mjs doctor",
-    "ytdlp:update": "node scripts/ytdlp.mjs update"
+    "perf:baseline": "node scripts/perf-baseline.mjs"
   },
   "dependencies": {
     "framer-motion": "14.7.1",

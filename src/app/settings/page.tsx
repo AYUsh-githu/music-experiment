@@ -644,10 +644,12 @@ export default function SettingsPage() {
                 this device — IndexedDB for the library, localStorage for
                 settings. There is no account to sign in to and nothing to sync.
               </Fact>
-              <Fact term="Where streams come from">
-                Each track is resolved by this app&apos;s own API through four
-                backends — YouTube, Saavn, yt-dlp and an iTunes preview — using
-                whichever answers first.
+              <Fact term="Where audio comes from">
+                Full-track playback runs in your browser through the official
+                YouTube IFrame Player API. When a track cannot play there, Sonic
+                falls back to a clearly labelled 30-second iTunes preview.
+                Search uses youtubei.js (an unofficial interface) and public
+                iTunes Search metadata.
               </Fact>
               <Fact term="Keyboard">
                 <span className="text-muted">

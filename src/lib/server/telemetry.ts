@@ -9,11 +9,11 @@
  * here — only source ids, outcomes, failure kinds, durations, and timestamps.
  */
 import type { PerfCounters, StreamAttempt, StreamSourceId } from "@/lib/types";
-import { sanitizeLogText } from "@/lib/server/spawn";
+import { sanitizeLogText } from "@/lib/server/log";
 
 const TELEMETRY_KEY = "__sonic_stream_telemetry_v1__";
 const RING_CAPACITY = 25;
-const STREAM_SOURCES: readonly StreamSourceId[] = ["ytdlp", "youtube", "saavn", "itunes"];
+const STREAM_SOURCES: readonly StreamSourceId[] = ["itunes"];
 
 export type PerfCounterName = keyof PerfCounters;
 
@@ -56,13 +56,10 @@ function emptySourceStats(): SourceTelemetry {
 
 function emptyCounters(): PerfCounters {
   return {
-    ytdlpSpawns: 0,
     streamInflightJoins: 0,
     queryCacheHit: 0,
     queryCacheMiss: 0,
     queryCacheStale: 0,
-    hedgeStarted: 0,
-    hedgeWon: 0,
     lyricsCacheHit: 0,
     lyricsCacheMiss: 0,
     lyricsSkippedLong: 0,
@@ -79,9 +76,6 @@ function emptyCounters(): PerfCounters {
 function createStore(): TelemetryStore {
   return {
     sources: {
-      ytdlp: emptySourceStats(),
-      youtube: emptySourceStats(),
-      saavn: emptySourceStats(),
       itunes: emptySourceStats(),
     },
     recent: [],
@@ -95,6 +89,7 @@ function getStore(): TelemetryStore {
   const existing = g[TELEMETRY_KEY] as TelemetryStore | undefined;
   if (existing && existing.sources && Array.isArray(existing.recent)) {
     if (!existing.counters) existing.counters = emptyCounters();
+    if (!existing.sources.itunes) existing.sources.itunes = emptySourceStats();
     return existing;
   }
   const fresh = createStore();
@@ -182,7 +177,7 @@ export function getTelemetrySnapshot(): {
   const store = getStore();
   const sources = {} as Record<StreamSourceId, SourceTelemetry>;
   for (const id of STREAM_SOURCES) {
-    sources[id] = { ...store.sources[id] };
+    sources[id] = { ...(store.sources[id] ?? emptySourceStats()) };
   }
   return {
     sources,

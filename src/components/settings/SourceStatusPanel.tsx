@@ -7,13 +7,7 @@ import {
   SettingsSection,
 } from "@/components/settings/SettingsBlocks";
 import { cn } from "@/components/track/cn";
-import {
-  Check,
-  Clock,
-  TrendingUp,
-  Waveform,
-  X,
-} from "@/components/ui/icons";
+import { Check, Clock, TrendingUp, X } from "@/components/ui/icons";
 import { useCanHover } from "@/hooks/useCanHover";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import type {
@@ -36,42 +30,22 @@ const SOURCE_ORDER: readonly {
   name: string;
   role: string;
 }[] = [
-  { id: "ytdlp", name: "yt-dlp", role: "Local server full-track fallback" },
-  { id: "youtube", name: "YouTube InnerTube", role: "Server stream extraction fallback" },
-  { id: "saavn", name: "JioSaavn", role: "Server full-track fallback (best on bom1)" },
-  { id: "itunes", name: "iTunes", role: "Final 30-second preview fallback" },
+  { id: "itunes", name: "iTunes", role: "30-second public preview fallback" },
 ];
 
 const SOURCE_NAMES: Record<StreamSourceId, string> = {
-  ytdlp: "yt-dlp",
-  youtube: "YouTube",
-  saavn: "JioSaavn",
-  itunes: "iTunes",
+  itunes: "iTunes preview",
 };
 
 /** Maps a server failure `kind` code into a plain-language sentence for Settings. */
 function describeFailureKind(kind?: string): string | null {
   if (!kind) return null;
   switch (kind) {
-    case "bot_check":
-      return "YouTube asked for a human check";
-    case "binary_missing":
-      return "The yt-dlp executable could not be found";
-    case "binary_blocked":
-      return "yt-dlp was blocked by permissions or security software";
-    case "js_runtime":
-      return "No JavaScript runtime was available for YouTube challenges";
     case "timeout":
-      return "The source timed out before returning a stream";
-    case "format_unavailable":
-      return "No playable audio format was available for that track";
-    case "video_unavailable":
-      return "That track is unavailable, private, or restricted";
+      return "The source timed out before returning a preview";
     case "network":
     case "NETWORK_FAILURE":
       return "Network connection to the source failed";
-    case "STREAM_UNAVAILABLE":
-      return "Stream extraction was blocked or unavailable";
     case "NO_PREVIEW":
       return "No matching 30-second preview was available";
     default:
@@ -79,22 +53,10 @@ function describeFailureKind(kind?: string): string | null {
   }
 }
 
-type DerivedStatus = "Working" | "Blocked" | "Local only" | "Not working" | "Unknown";
+type DerivedStatus = "Working" | "Not working" | "Unknown";
 
-function deriveStatus(
-  id: StreamSourceId,
-  entry: HealthSourceEntry | undefined,
-  ytdlpPresent?: boolean,
-): DerivedStatus {
-  if (id === "ytdlp") {
-    if (entry?.lastFailureKind === "binary_missing" || ytdlpPresent === false) {
-      return "Local only";
-    }
-  }
+function deriveStatus(entry: HealthSourceEntry | undefined): DerivedStatus {
   if (!entry) return "Unknown";
-  if (id === "youtube" && entry.okCount === 0 && entry.failCount > 0) {
-    return "Blocked";
-  }
   if (entry.probe) {
     return entry.probe.status === "up" ? "Working" : "Not working";
   }
@@ -114,10 +76,10 @@ function formatLastServed(
   lastServed: HealthOk["recent"]["lastServed"],
   nowMs: number,
 ): string {
-  if (!lastServed) return "No stream served yet in this session";
+  if (!lastServed) return "No fallback preview served yet in this session";
   const diffMin = Math.max(0, Math.round((nowMs - lastServed.at) / 60_000));
   const ago = diffMin === 0 ? "just now" : `${diffMin} min ago`;
-  return `Last stream served by ${SOURCE_NAMES[lastServed.source]}, ${ago}`;
+  return `Last fallback served by ${SOURCE_NAMES[lastServed.source]}, ${ago}`;
 }
 
 export default function SourceStatusPanel() {
@@ -240,35 +202,19 @@ export default function SourceStatusPanel() {
     <SettingsSection
       id="sources"
       title="Source status"
-      description="Client-side primary engine plus server fallback backends for resilient playback."
+      description="Public, keyless playback using the official YouTube IFrame Player with iTunes 30-second preview fallback."
     >
       <PanelCard
         icon={TrendingUp}
-        title="Stream backends"
+        title="Playback sources"
         subtitle={
           data
             ? formatLastServed(data.recent.lastServed, data.checkedAt)
-            : "Checking local runtime and recent resolutions"
+            : "Checking recent preview fallback activity"
         }
         header={headerAction}
         padded={false}
-        footer={
-          data ? (
-            <span>
-              yt-dlp {data.ytdlp.version ?? (data.ytdlp.present ? "installed" : "missing")} · JS
-              runtime: {data.ytdlp.jsRuntime} · Node {data.ytdlp.nodeVersion}
-              {data.ytdlp.extractCheck
-                ? ` · Deep extract: ${
-                    data.ytdlp.extractCheck.ok
-                      ? `working (${data.ytdlp.extractCheck.ms} ms)`
-                      : `${describeFailureKind(data.ytdlp.extractCheck.kind) ?? "failed"} (${data.ytdlp.extractCheck.ms} ms)`
-                  }`
-                : ""}
-            </span>
-          ) : (
-            "Run full check probes every backend live and tests one extraction."
-          )
-        }
+        footer="Run full check probes the public iTunes preview search endpoint live."
       >
         <div className="sr-only" aria-live="polite">
           {statusAnnouncement}
@@ -326,17 +272,17 @@ export default function SourceStatusPanel() {
               canHover={canHover}
               icon={ytApiStatus === "unavailable" ? X : Check}
               tone={ytApiStatus === "unavailable" ? "danger" : "accent"}
-              label="YouTube IFrame (Client — Primary)"
+              label="YouTube IFrame Player (Primary)"
               description={
                 ytApiStatus === "ready"
                   ? activeEngine === "youtube-iframe"
-                    ? "Keyless browser playback · Active engine · Zero datacenter bot checks"
-                    : "Keyless browser playback · Ready · Zero datacenter bot checks"
+                    ? "Official browser player · Active engine"
+                    : "Official browser player · Ready"
                   : ytApiStatus === "loading"
-                    ? "Keyless browser playback · Loading official IFrame API"
+                    ? "Official browser player · Loading IFrame API"
                     : ytApiStatus === "unavailable"
-                      ? "IFrame API blocked or unreachable — using server fallbacks automatically"
-                      : "Keyless browser playback · Initializes automatically on play"
+                      ? "IFrame API blocked or unreachable — using 30-second previews"
+                      : "Official browser player · Initializes on play"
               }
               control={
                 <div className="flex shrink-0 flex-col items-end gap-0.5 text-right">
@@ -369,22 +315,18 @@ export default function SourceStatusPanel() {
             />
 
             <div className="border-y border-border bg-surface-2/40 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted sm:px-5">
-              Server fallbacks (Tier 3)
+              Fallback preview
             </div>
 
             {SOURCE_ORDER.map((item) => {
               const entry = data?.sources[item.id];
-              const status = deriveStatus(item.id, entry, data?.ytdlp.present);
+              const status = deriveStatus(entry);
               const failureSentence = describeFailureKind(entry?.lastFailureKind);
               const descParts = [item.role];
               if (entry && (entry.okCount > 0 || entry.failCount > 0)) {
                 descParts.push(`${entry.okCount} ok / ${entry.failCount} failed`);
               }
-              if (status === "Blocked") {
-                descParts.push("Recent stream extraction blocked — probe checks reachability only");
-              } else if (status === "Local only") {
-                descParts.push("Skipped in cloud — available when yt-dlp is installed locally");
-              } else if (failureSentence) {
+              if (failureSentence) {
                 descParts.push(`Last issue: ${failureSentence}`);
               }
 
@@ -405,7 +347,7 @@ export default function SourceStatusPanel() {
                 <SettingsRow
                   key={item.id}
                   canHover={canHover}
-                  icon={item.id === "ytdlp" ? Waveform : StatusIcon}
+                  icon={StatusIcon}
                   tone={tone}
                   label={item.name}
                   description={descParts.join(" · ")}
@@ -415,8 +357,6 @@ export default function SourceStatusPanel() {
                         className={cn(
                           "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold",
                           status === "Working" && "bg-accent/15 text-accent",
-                          status === "Blocked" && "bg-amber-500/15 text-amber-400",
-                          status === "Local only" && "bg-surface-2 text-muted",
                           status === "Not working" && "bg-danger/15 text-danger",
                           status === "Unknown" && "bg-surface-2 text-muted",
                         )}

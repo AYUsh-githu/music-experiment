@@ -357,7 +357,7 @@ export function formatMatchLogTitle(title: string): string {
  * and returns the highest-scoring accepted item (or null if none qualify).
  */
 export function pickBestScoredCandidate<T>(
-  source: "itunes" | "saavn" | "ytdlp",
+  source: "itunes" | "youtube",
   track: MatchTrackInput,
   items: readonly T[],
   toCandidate: (item: T) => MatchCandidateInput | null,

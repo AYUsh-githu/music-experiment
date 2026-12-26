@@ -5,22 +5,19 @@
  * music sources) and client (player, search UI). Keep the JSON shapes here
  * stable — any change must be reflected in the server routes and the client
  * code together.
- *
- * WHY these live in one file: the server sources, the API route handlers,
- * and the client all need the exact same Track / API-response shapes. A
- * single canonical file prevents drift between the three layers.
  */
 
-/** Source-native identifiers use a stable scheme so tracks survive reloads. */
+/** Source-native identifiers use a stable scheme so tracks survive reloads.
+ *  `saavn:` is kept for legacy persisted library/backup compatibility only. */
 export type TrackId = `yt:${string}` | `saavn:${string}`;
 
-/** Which backend produced this track. 'youtube' is primary, 'saavn' fallback. */
+/** Which backend produced this track. 'youtube' is primary; 'saavn' is legacy read-only compatibility. */
 export type SourceId = "youtube" | "saavn";
 
-/** Backends that can answer a stream resolution attempt. */
-export type StreamSourceId = "ytdlp" | "youtube" | "saavn" | "itunes";
+/** Server backends that can answer a stream resolution attempt (30s iTunes preview fallback). */
+export type StreamSourceId = "itunes";
 
-/** One step recorded along the stream-resolution failover chain. */
+/** One step recorded along the server stream-resolution chain. */
 export interface StreamAttempt {
   source: StreamSourceId;
   outcome: "ok" | "fail" | "skipped";
@@ -46,10 +43,7 @@ export interface Track {
   /** Set ONLY transiently; never persisted. Contains the /api/proxy URL. */
   streamUrl?: string;
   /** true when playback uses a ~30s preview (iTunes) rather than the full song.
-   *  Transient, like streamUrl — CRUCIALLY OPTIONAL so a persisted snapshot
-   *  (which already strips streamUrl via db.ts toPersisted) that accidentally
-   *  retained it would still be a valid Track. Never written by the reducers'
-   *  persisted slice (queue/repeat/shuffle only). */
+   *  Transient, like streamUrl. */
   isPreview?: boolean;
   /** true when metadata was enriched/looked-up via iTunes/Deezer. */
   matched?: boolean;
@@ -64,9 +58,9 @@ export interface SearchOpts {
 
 /** Result of resolving a playable stream for a track. */
 export interface StreamResult {
-  url: string; // → /api/proxy?... form (the caller re-writes host/path)
-  format: string; // e.g. 'audio/webm', 'audio/mp4'
-  expiresSec: number; // how long the underlying googlevideo URL stays valid
+  url: string; // -> /api/proxy?... form
+  format: string; // e.g. 'audio/x-m4a'
+  expiresSec: number; // how long the preview URL stays valid
 }
 
 /* -------------------------------------------------------------------------- */
@@ -85,7 +79,7 @@ export interface ApiError {
 /** GET /api/search -> either an error or a normalized list. */
 export type SearchResponse = { ok: true; results: Track[] } | ApiError;
 
-/** GET /api/stream?videoId= -> proxy URL + format for the player. */
+/** GET /api/stream?videoId= -> proxy URL + format for the player fallback. */
 export type StreamResponse =
   | {
       ok: true;
@@ -113,13 +107,10 @@ export interface HealthSourceEntry {
 
 /** Performance/cache counters exposed in `/api/health` under `perf`. */
 export interface PerfCounters {
-  ytdlpSpawns: number;
   streamInflightJoins: number;
   queryCacheHit: number;
   queryCacheMiss: number;
   queryCacheStale: number;
-  hedgeStarted: number;
-  hedgeWon: number;
   lyricsCacheHit?: number;
   lyricsCacheMiss?: number;
   lyricsSkippedLong?: number;
@@ -132,28 +123,12 @@ export interface PerfCounters {
   searchContinuationFetched?: number;
 }
 
-/** GET /api/health response contract. */
+/** GET /api/health response contract (no runtime/filesystem details exposed). */
 export type HealthResponse =
   | {
       ok: true;
       checkedAt: number;
       deep: boolean;
-      ytdlp: {
-        present: boolean;
-        binary: string;
-        version: string | null;
-        jsRuntime: string;
-        nodeVersion: string;
-        extractCheck?: {
-          ok: boolean;
-          kind?: string;
-          ms: number;
-        };
-      };
-      ffmpeg?: {
-        present: boolean;
-      };
-      cookiesLoaded?: boolean;
       sources: Record<StreamSourceId, HealthSourceEntry>;
       recent: {
         lastServed: {
@@ -188,4 +163,6 @@ export interface QueueState {
   currentIndex: number; // -1 when nothing loaded
   repeat: RepeatMode;
   shuffle: boolean;
+  /** Optional saved playback offset (seconds) for the current track. */
+  positionSec?: number;
 }
