@@ -19,21 +19,27 @@
  * real playhead clock, not by an analyser tap.
  */
 
+import { getActivePlaybackEngine } from "@/lib/client/playState";
+import {
+  YT_STATE,
+  ytGetCurrentTime,
+  ytGetDuration,
+  ytGetPlayerState,
+} from "@/lib/client/youtubeIframe";
+
 /** The track playhead, readable at any time. */
 export interface TrackPosition {
-  /** Current position in seconds. 0 when no audio element is mounted. */
+  /** Current position in seconds. 0 when no player is active. */
   time: number;
   /** Media duration in seconds. 0 until metadata arrives. */
   duration: number;
   /** 0..1 (clamped). The single value most effects want. */
   ratio: number;
-  /** True while the element is actually advancing. */
+  /** True while the active engine is actually advancing. */
   playing: boolean;
 }
 
-/** Same selector PlayerContext uses to find the one shared element.
- *  Kept in sync with the `data-sonic-audio` attribute there — that attribute is
- *  the only addition either side makes, and it is read-only. */
+/** Same selector PlayerContext uses to find the one shared element. */
 const AUDIO_SELECTOR = "audio[data-sonic-audio]";
 
 function findSharedAudio(): HTMLAudioElement | null {
@@ -41,18 +47,33 @@ function findSharedAudio(): HTMLAudioElement | null {
   return document.querySelector<HTMLAudioElement>(AUDIO_SELECTOR);
 }
 
-/** Read the current position. Cheap (three property reads), never throws. */
+/** Pure helper that computes clamped ratio for a playhead sample. */
+export function computeTrackPosition(
+  time: number,
+  duration: number,
+  playing: boolean,
+): TrackPosition {
+  const safeDur = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const safeTime = Number.isFinite(time) && time > 0 ? time : 0;
+  return {
+    time: safeTime,
+    duration: safeDur,
+    ratio: safeDur > 0 ? Math.min(1, Math.max(0, safeTime / safeDur)) : 0,
+    playing,
+  };
+}
+
+/** Read the current position from the active engine (YouTube IFrame or <audio>). */
 export function readPosition(): TrackPosition {
+  if (getActivePlaybackEngine() === "youtube-iframe") {
+    const time = ytGetCurrentTime();
+    const duration = ytGetDuration();
+    const playing = ytGetPlayerState() === YT_STATE.PLAYING;
+    return computeTrackPosition(time, duration, playing);
+  }
   const el = findSharedAudio();
   if (!el) return { time: 0, duration: 0, ratio: 0, playing: false };
-  const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-  const time = Number.isFinite(el.currentTime) ? el.currentTime : 0;
-  return {
-    time,
-    duration,
-    ratio: duration > 0 ? Math.min(1, Math.max(0, time / duration)) : 0,
-    playing: !el.paused && !el.ended,
-  };
+  return computeTrackPosition(el.currentTime, el.duration, !el.paused && !el.ended);
 }
 
 /**

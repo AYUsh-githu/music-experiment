@@ -810,7 +810,9 @@ export default function FullPlayer() {
                   </button>
                   <button
                     type="button"
+                    disabled={isYouTubeEngine}
                     onClick={async () => {
+                      if (isYouTubeEngine) return;
                       try {
                         const enabled = await toggleAudioVisuals();
                         if (!enabled && !audioVisualsEnabled) {
@@ -820,22 +822,35 @@ export default function FullPlayer() {
                         toast.info("Could not enable audio-reactive visuals. Playback is unchanged.");
                       }
                     }}
-                    aria-pressed={audioVisualsEnabled}
-                    aria-label={audioVisualsEnabled ? "Turn off audio-reactive visuals" : "Turn on audio-reactive visuals"}
-                    title={audioVisualsEnabled ? "Audio-reactive visuals on" : "Audio-reactive visuals off"}
+                    aria-pressed={!isYouTubeEngine && audioVisualsEnabled}
+                    aria-label={
+                      isYouTubeEngine
+                        ? "Live audio analysis is unavailable for YouTube streams"
+                        : audioVisualsEnabled
+                          ? "Turn off audio-reactive visuals"
+                          : "Turn on audio-reactive visuals"
+                    }
+                    title={
+                      isYouTubeEngine
+                        ? "Live audio analysis is unavailable for cross-origin YouTube streams"
+                        : audioVisualsEnabled
+                          ? "Audio-reactive visuals on"
+                          : "Audio-reactive visuals off"
+                    }
                     className={cn(
                       "flex min-h-9 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted transition-colors hover:bg-surface-2 hover:text-text aria-pressed:text-accent",
-                      audioVisualsEnabled && "bg-accent/10"
+                      "disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted",
+                      !isYouTubeEngine && audioVisualsEnabled && "bg-accent/10",
                     )}
                   >
                     <Waveform className="h-4 w-4" />
-                    {audioVisualsEnabled ? "Live" : "Live audio"}
+                    {!isYouTubeEngine && audioVisualsEnabled ? "Live" : "Live audio"}
                   </button>
                 </div>
               </div>
-              {/* Live spectrum is opt-in; the default remains the established
-                  playhead visual and never attaches to the audio output. */}
-              {audioVisualsEnabled ? (
+              {/* Live spectrum is opt-in; disabled on YouTube since cross-origin
+                  iframe audio cannot be analysed. */}
+              {!isYouTubeEngine && audioVisualsEnabled ? (
                 <AudioReactiveBars enabled={audioVisualsEnabled} playing={playing} />
               ) : (
                 <FrequencyBars seed={currentTrack.id} currentTime={progress} playing={playing} />
