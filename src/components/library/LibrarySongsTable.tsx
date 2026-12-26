@@ -283,15 +283,6 @@ export default function LibrarySongsTable({
             (key) => [key, SORT_LABELS[key]],
           )}
         />
-        {/* Present but inert: `Track` carries no genre and no source supplies
-            one, so every option of a real select would be a lie. */}
-        <ToolbarSelect
-          label="Filter by genre"
-          value="none"
-          disabled
-          title="No genre data in this app yet"
-          options={[["none", "All Genres"]]}
-        />
         <ViewToggle view={view} onView={onView} />
       </header>
 

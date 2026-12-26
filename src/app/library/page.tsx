@@ -766,10 +766,14 @@ export default function LibraryPage() {
     for (const track of favorites ?? []) {
       if (seen.has(track.id)) continue;
       seen.add(track.id);
+      const favAt =
+        "favoritedAt" in track && typeof track.favoritedAt === "number"
+          ? track.favoritedAt
+          : null;
       rows.push({
         track,
         album: track.album ?? null,
-        added: formatRelativeTime(tickById.get(track.id) ?? null),
+        added: formatRelativeTime(favAt ?? tickById.get(track.id) ?? null),
       });
     }
     for (const entry of historyRows) {
