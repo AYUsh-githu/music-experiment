@@ -438,13 +438,13 @@ export default function SettingsPage() {
       <SettingsSection
         id="quality"
         title="Music Quality"
-        description="What the app asks each source for when a track starts."
+        description="Note: YouTube IFrame chooses its own playback quality automatically; this setting only applies to fallback previews."
       >
         <PanelCard
           icon={Waveform}
-          title="Stream quality"
-          subtitle="Choose your preferred streaming quality."
-          footer="This value is sent as `quality` with every /api/stream request and handed to the resolver, which asks the source for its highest — or its leanest — available format. Sources do not expose a bitrate ladder, so there is no 320 kbps or FLAC tier to promise."
+          title="Fallback quality preference"
+          subtitle="YouTube manages adaptive playback quality automatically."
+          footer="The YouTube IFrame Player selects bitrate adaptively based on your connection and does not expose a manual quality selector. This preference is kept only for fallback requests."
         >
           <h3 id={qualityId} className="text-sm font-semibold text-text">
             Quality tier
