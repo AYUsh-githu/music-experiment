@@ -82,6 +82,8 @@ interface TrackContextMenuProps {
   label?: string;
   /** Extra classes for the trigger button (sizing/colors). */
   triggerClassName?: string;
+  /** Keep the trigger always visible on desktop (skip `.touch-visible` hover hiding). */
+  alwaysVisible?: boolean;
   /**
    * tabIndex for the "…" trigger. Consumers whose trigger is REVEALED by hover
    * (never by focus) pass -1 so it does not become a ghosted tab stop in front
@@ -120,6 +122,7 @@ export default function TrackContextMenu({
   onGoToArtist,
   label,
   triggerClassName,
+  alwaysVisible = false,
   triggerTabIndex,
   closeOnSelect = true,
   showTrigger = true,
@@ -449,7 +452,8 @@ export default function TrackContextMenu({
             openFromTrigger();
           }}
           className={cn(
-            "touch-visible grid h-11 w-11 shrink-0 place-items-center rounded-full text-muted",
+            !alwaysVisible && "touch-visible",
+            "grid h-11 w-11 shrink-0 place-items-center rounded-full text-muted",
             "transition-[color,background-color,opacity] duration-[var(--dur-micro)]",
             "hover:bg-surface-2 hover:text-text",
             "focus-visible:outline-2 focus-visible:outline-accent",

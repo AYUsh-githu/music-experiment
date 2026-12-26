@@ -29,7 +29,6 @@ import {
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import AmbientNowPlaying from "@/components/ui/AmbientBackdrop";
 import ProgressBar from "./ProgressBar";
-import SeekWaveform from "./SeekWaveform";
 import FrequencyBars from "./FrequencyBars";
 import AudioReactiveBars from "./AudioReactiveBars";
 import FlipCover from "./FlipCover";
@@ -357,10 +356,11 @@ export default function FullPlayer() {
           >
             <h1 className="text-base font-semibold text-text">Now playing</h1>
             <div className="flex items-center gap-1">
-              {/* "…" overflow menu — Add to playlist / Add to queue / Play next. */}
+              {/* "…" overflow menu — always visible on desktop & touch. */}
               <TrackContextMenu
                 track={currentTrack}
                 label={`More options for ${currentTrack.title}`}
+                alwaysVisible
               />
               <button
                 type="button"
@@ -856,28 +856,6 @@ export default function FullPlayer() {
                 <FrequencyBars seed={currentTrack.id} currentTime={progress} playing={playing} />
               )}
               <ProgressBar variant="wave" progress={progress} duration={duration} onSeek={seek} />
-            </motion.div>
-
-            {/* The real seekable waveform (Phase 8). WHY this sits BELOW the
-                thin ProgressBar instead of replacing it: the bar is the always-
-                legible, keyboard-first control (Home/End, arrow keys, pointer
-                capture); the waveform is the cinematic one that ALSO seeks by
-                click and drag. Both drive the same `seek`, so neither is the
-                only route. Hidden below `sm`, where the player column is too
-                narrow for the bar field to read. */}
-            <motion.div
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: DUR.quick, ease: EASE.out, delay: entranceDelays[3] }}
-              className="mt-2 hidden w-full min-w-0 max-w-sm sm:block"
-            >
-              <SeekWaveform
-                trackId={currentTrack.id}
-                duration={duration}
-                onSeek={seek}
-                progress={progress}
-                playing={playing}
-              />
             </motion.div>
 
             {/* Volume (defect 10): mute toggle + slider. Mute stays visible at all

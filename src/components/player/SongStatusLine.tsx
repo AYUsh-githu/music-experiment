@@ -56,14 +56,12 @@ function Dot() {
 
 export default function SongStatusLine({
   trackId,
-  artist,
   album,
   duration,
   className,
 }: SongStatusLineProps) {
-  // Rounded minutes. The exact length is already on the scrubber's clock, so
-  // repeating it to the second would be noise; "~4 min" is the shape fact.
   const minutes = Number.isFinite(duration) && duration > 0 ? Math.max(1, Math.round(duration / 60)) : 0;
+  if (!album && minutes <= 0) return null;
 
   return (
     <AnimatePresence mode="wait" initial={false}>
@@ -74,29 +72,15 @@ export default function SongStatusLine({
         exit={{ opacity: 0, y: -4 }}
         transition={{ duration: DUR.instant, ease: EASE.out }}
         className={cn(
-          // ONE line that degrades by clipping its tail, never by wrapping: a
-          // second line here would push the transport row down on mobile.
           "flex w-full min-w-0 items-center justify-center gap-x-2 overflow-hidden",
           "text-[11px] leading-none text-muted",
           className,
         )}
-        // The row restates the title/artist block the page already announces;
-        // being decoration-grade metadata, it is not read a second time.
         aria-hidden
       >
-        <Detail>{artist}</Detail>
-        {album && (
-          <>
-            <Dot />
-            <Detail>{album}</Detail>
-          </>
-        )}
-        {minutes > 0 && (
-          <>
-            <Dot />
-            <Detail>~{minutes} min</Detail>
-          </>
-        )}
+        {album && <Detail>{album}</Detail>}
+        {album && minutes > 0 && <Dot />}
+        {minutes > 0 && <Detail>~{minutes} min</Detail>}
       </motion.p>
     </AnimatePresence>
   );
