@@ -4,8 +4,8 @@
  */
 import type { Track } from "@/lib/types";
 
-/** Bump when filtering rules change so cached `/api/search` & `/api/trending` rows roll cleanly. */
-export const SEARCH_FILTER_VERSION = 1;
+/** Bump when filtering/enrichment rules change so cached `/api/search` & `/api/trending` rows roll cleanly. */
+export const SEARCH_FILTER_VERSION = 2;
 
 export const DEFAULT_SEARCH_MIN_DURATION_SEC = 30;
 export const DEFAULT_SEARCH_MAX_DURATION_SEC = 900;

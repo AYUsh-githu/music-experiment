@@ -8,7 +8,7 @@
  * cookies, proxies, or decryption.
  */
 import { YouTubeSource } from "@/lib/server/sources/YouTubeSource";
-import { iTunesSource, enrichFromItunes } from "@/lib/server/sources/iTunesSource";
+import { iTunesSource, enrichTracksBatch } from "@/lib/server/sources/iTunesSource";
 import { streamCache } from "@/lib/server/cache";
 import { shareInflight } from "@/lib/server/inflight";
 import { sanitizeLogText } from "@/lib/server/log";
@@ -57,7 +57,7 @@ export interface SearchTracksOptions {
   onEnriched?: (tracks: Track[]) => void;
 }
 
-/** Searches YouTube and time-boxes iTunes metadata/artwork enrichment. */
+/** Searches YouTube and time-boxes ONE batched iTunes (+ optional Deezer) enrichment call. */
 export async function searchTracks(
   q: string,
   limit?: number,
@@ -67,54 +67,38 @@ export async function searchTracks(
   if (tracks.length === 0) return [];
 
   const budgetMs = opts?.enrichBudgetMs ?? getSearchEnrichBudgetMs();
-  const snapshot: Track[] = new Array(tracks.length);
-  for (let i = 0; i < tracks.length; i++) snapshot[i] = tracks[i];
-
-  let timedOut = false;
-  const enrichPromises = tracks.map((t, i) =>
-    enrichFromItunes(t).then((enriched) => {
-      if (!timedOut) snapshot[i] = enriched;
-      return enriched;
-    }),
-  );
-
-  const allDone = Promise.allSettled(enrichPromises);
+  const batchPromise = enrichTracksBatch(q, tracks);
 
   if (budgetMs <= 0) {
-    timedOut = true;
-  } else {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const settledInTime = await Promise.race([
-      allDone.then(() => true),
-      new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), budgetMs);
-      }),
-    ]);
-    if (timer !== undefined) clearTimeout(timer);
-    timedOut = !settledInTime;
+    if (opts?.onEnriched) {
+      const onEnriched = opts.onEnriched;
+      void batchPromise.then(onEnriched).catch(() => undefined);
+    } else {
+      void batchPromise.catch(() => undefined);
+    }
+    return tracks;
   }
 
-  if (!timedOut) {
-    return snapshot;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const raceResult = await Promise.race([
+    batchPromise.then((full) => ({ timedOut: false as const, full })),
+    new Promise<{ timedOut: true }>((resolve) => {
+      timer = setTimeout(() => resolve({ timedOut: true }), budgetMs);
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+
+  if (!raceResult.timedOut) {
+    return raceResult.full;
   }
 
   if (opts?.onEnriched) {
     const onEnriched = opts.onEnriched;
-    void allDone
-      .then((results) => {
-        const full = results.map((r, i) =>
-          r.status === "fulfilled" ? r.value : tracks[i],
-        );
-        onEnriched(full);
-      })
-      .catch(() => {
-        // Background enrichment errors are non-fatal.
-      });
+    void batchPromise.then(onEnriched).catch(() => undefined);
   } else {
-    void allDone.catch(() => undefined);
+    void batchPromise.catch(() => undefined);
   }
-
-  return snapshot;
+  return tracks;
 }
 
 function extractFailureInfo(

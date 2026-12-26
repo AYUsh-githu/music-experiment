@@ -1,25 +1,23 @@
 /**
- * iTunes music source — the chosen *playable* audio backend.
+ * iTunes music source — public 30-second preview fallback & batched metadata
+ * enrichment.
  *
- * WHY it exists: YouTube search/metadata works but its streams are PO-Token
- * blocked (URL always empty). iTunes Search API returns a short 30s AAC preview
- * URL (`previewUrl`) that supports HTTP Range (206 verified), so Preview URLs
- * are the actual audio source while YouTube supplies search/metadata.
- *
- * iTunesSource implements MusicSource for completeness (id 'itunes'), but it is
- * NOT a search backend: search() returns [] and getStream() delegates to
- * resolvePreviewFor() because a bare track id carries no title/artist to query.
+ * Uses ONE iTunes Search API call per search (`limit=50`) and matches rows
+ * locally with `scoreCandidate` to stay well under Apple's ~20 req/min rate
+ * limit. Unmatched rows may optionally fall back to ONE cached public Deezer
+ * search (`https://api.deezer.com/search`).
  */
-import { healthCache } from "@/lib/server/cache";
+import { TTLCache, healthCache } from "@/lib/server/cache";
 import { buildProxyUrl, fetchJson } from "@/lib/server/http";
-import { pickBestScoredCandidate } from "@/lib/server/match";
-import { parseTrackQuery } from "@/lib/server/text";
+import { shareInflight } from "@/lib/server/inflight";
+import { pickBestScoredCandidate, scoreCandidate } from "@/lib/shared/match";
+import { isYouTubeLabelChannel, parseTrackQuery } from "@/lib/shared/text";
 import { itunesFetchJson } from "@/lib/server/throttle";
 import type { Track, SearchOpts, StreamResult } from "@/lib/types";
 import type { MusicSource, ServiceError } from "@/lib/server/sources/types";
 
 /** Shape of one result row returned by the iTunes Search API. */
-interface ItunesResult {
+export interface ItunesResult {
   trackName?: string;
   artistName?: string;
   trackTimeMillis?: number;
@@ -34,30 +32,186 @@ interface ItunesSearchResponse {
   results: ItunesResult[];
 }
 
-/** Upgrade artwork from 100x100 to 600x600 — iTunes sizes common thumbnails this way. */
+/** Shape of one result row returned by the public Deezer Search API. */
+export interface DeezerResult {
+  title?: string;
+  duration?: number;
+  artist?: { name?: string };
+  album?: { title?: string; cover_xl?: string; cover_big?: string; cover_medium?: string };
+}
+
+interface DeezerSearchResponse {
+  data?: DeezerResult[];
+}
+
 const ART_SMALL = "100x100bb";
+const DEEZER_CACHE_KEY = "__sonic_deezer_meta_cache_v1__";
+const DEEZER_TTL_MS = 60 * 60 * 1000;
+
+function getDeezerCache(): TTLCache<DeezerResult[]> {
+  const g = globalThis as Record<string, unknown>;
+  const existing = g[DEEZER_CACHE_KEY] as TTLCache<DeezerResult[]> | undefined;
+  if (existing instanceof TTLCache) return existing;
+  const fresh = new TTLCache<DeezerResult[]>(DEEZER_TTL_MS, 256);
+  g[DEEZER_CACHE_KEY] = fresh;
+  return fresh;
+}
+
+/** Pure matcher: enriches tracks locally from one batched iTunes response. */
+export function matchTracksWithItunesBatch(
+  tracks: readonly Track[],
+  results: readonly ItunesResult[],
+): Track[] {
+  if (tracks.length === 0 || results.length === 0) return [...tracks];
+
+  return tracks.map((track) => {
+    const labelChannel = isYouTubeLabelChannel(track.artist);
+    const matchInput = {
+      title: track.title,
+      artist: labelChannel ? "" : track.artist,
+      duration: track.duration,
+    };
+    let best: { item: ItunesResult; score: number } | null = null;
+    for (const r of results) {
+      if (!r.trackName) continue;
+      const candDuration =
+        typeof r.trackTimeMillis === "number" && Number.isFinite(r.trackTimeMillis)
+          ? Math.round(r.trackTimeMillis / 1000)
+          : 0;
+      const decision = scoreCandidate(matchInput, {
+        title: r.trackName,
+        artist: r.artistName ?? "",
+        duration: candDuration,
+      });
+      if (!decision.accepted) continue;
+      if (!best || decision.score > best.score) {
+        best = { item: r, score: decision.score };
+      }
+    }
+    if (!best) return track;
+
+    const upgradedArt = best.item.artworkUrl100
+      ? best.item.artworkUrl100.replace(ART_SMALL, "600x600bb")
+      : "";
+    const artist = best.item.artistName?.trim() || track.artist;
+    const album = best.item.collectionName?.trim() || track.album;
+    return {
+      ...track,
+      artist,
+      ...(album ? { album } : {}),
+      artwork: upgradedArt || track.artwork,
+      matched: true,
+    };
+  });
+}
+
+/** Pure matcher: enriches ONLY unmatched tracks locally from one Deezer response. */
+export function matchUnmatchedWithDeezerBatch(
+  tracks: readonly Track[],
+  results: readonly DeezerResult[],
+): Track[] {
+  if (tracks.length === 0 || results.length === 0) return [...tracks];
+
+  return tracks.map((track) => {
+    if (track.matched) return track;
+    const labelChannel = isYouTubeLabelChannel(track.artist);
+    const matchInput = {
+      title: track.title,
+      artist: labelChannel ? "" : track.artist,
+      duration: track.duration,
+    };
+    let best: { item: DeezerResult; score: number } | null = null;
+    for (const r of results) {
+      if (!r.title) continue;
+      const decision = scoreCandidate(matchInput, {
+        title: r.title,
+        artist: r.artist?.name ?? "",
+        duration: typeof r.duration === "number" ? r.duration : 0,
+      });
+      if (!decision.accepted) continue;
+      if (!best || decision.score > best.score) {
+        best = { item: r, score: decision.score };
+      }
+    }
+    if (!best) return track;
+
+    const art =
+      best.item.album?.cover_xl ||
+      best.item.album?.cover_big ||
+      best.item.album?.cover_medium ||
+      "";
+    const artist = best.item.artist?.name?.trim() || track.artist;
+    const album = best.item.album?.title?.trim() || track.album;
+    return {
+      ...track,
+      artist,
+      ...(album ? { album } : {}),
+      artwork: art || track.artwork,
+      matched: true,
+    };
+  });
+}
+
+async function fetchDeezerBatch(query: string): Promise<DeezerResult[]> {
+  const norm = query.trim().toLowerCase();
+  if (!norm) return [];
+  const cache = getDeezerCache();
+  const cached = cache.get(norm);
+  if (cached !== undefined) return cached;
+
+  return shareInflight("deezer_meta", norm, async () => {
+    try {
+      const url = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=50`;
+      const data = await fetchJson<DeezerSearchResponse>(url, undefined, 5_000);
+      const rows = Array.isArray(data?.data) ? data.data : [];
+      cache.set(norm, rows);
+      return rows;
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * Enriches an entire search batch using AT MOST ONE iTunes request (`limit=50`)
+ * and, only if some rows remain unmatched, ONE cached public Deezer search.
+ * On 403/429/network errors, preserves original YouTube track metadata cleanly.
+ */
+export async function enrichTracksBatch(
+  query: string,
+  tracks: readonly Track[],
+): Promise<Track[]> {
+  if (tracks.length === 0) return [];
+  const cleanQ = query.trim();
+  if (!cleanQ) return [...tracks];
+
+  let enriched: Track[] = [...tracks];
+  try {
+    const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&media=music&entity=song&limit=50`;
+    const data = await itunesFetchJson<ItunesSearchResponse>(itunesUrl);
+    enriched = matchTracksWithItunesBatch(tracks, data.results ?? []);
+  } catch {
+    // 403/429/timeout: keep YouTube metadata as-is.
+  }
+
+  if (enriched.some((t) => !t.matched)) {
+    const deezerRows = await fetchDeezerBatch(cleanQ);
+    if (deezerRows.length > 0) {
+      enriched = matchUnmatchedWithDeezerBatch(enriched, deezerRows);
+    }
+  }
+
+  return enriched;
+}
 
 export class iTunesSource implements MusicSource {
   readonly id = "itunes" as const;
 
-  /**
-   * iTunes is a stream/metadata fallback, not a search backend — return [].
-   * (YouTube supplies all search results; see the resolver's searchTracks().)
-   */
   async search(_q: string, _opts?: SearchOpts): Promise<Track[]> {
     return [];
   }
 
-  /**
-   * Resolves a playable preview for a track. Because a bare id carries no
-   * title/artist to query iTunes with, this always delegates to a full Track.
-   *
-   * WHY the indirection: the resolver holds rich track metadata from YouTube,
-   * so it can call resolvePreviewFor(track) directly and get a reliable match.
-   */
   async getStream(_id: string): Promise<StreamResult> {
-    // A bare id gives us nothing to search on; the only sane path is via a
-    // concrete Track. Keep a friendly typed error for direct misuse.
     const err: ServiceError = {
       ok: false,
       code: "NO_PREVIEW",
@@ -67,14 +221,6 @@ export class iTunesSource implements MusicSource {
     throw err;
   }
 
-  /**
-   * Looks up a 30s iTunes preview for the given track and returns a proxied
-   * stream URL. Throws NO_PREVIEW when nothing matches.
-   *
-   * WHY: previewUrl supports Range (206 verified), so it is the chosen playable
-   * source. We route it through /api/proxy (same-origin) so the browser can
-   * fetch it without CORS issues.
-   */
   async resolvePreviewFor(track: Track): Promise<StreamResult> {
     const parsed = parseTrackQuery({
       title: track.title ?? "",
@@ -94,7 +240,6 @@ export class iTunesSource implements MusicSource {
     const runLookup = async (q: string) => {
       const term = encodeURIComponent(q);
       const url = `https://itunes.apple.com/search?term=${term}&media=music&entity=song&limit=5`;
-      // Throttled + cached + 429-aware: the shared iTunes fan-out guard (see throttle.ts).
       const data = await itunesFetchJson<ItunesSearchResponse>(url);
       return pickBestScoredCandidate("itunes", track, data.results ?? [], (r) => {
         if (!r.previewUrl || !r.trackName) return null;
@@ -131,81 +276,41 @@ export class iTunesSource implements MusicSource {
     };
   }
 
-  /** Related-tracks radio is Phase 4; return empty for now. */
   async getRelated(_id: string): Promise<Track[]> {
     return [];
   }
 
-  /**
-   * Cheap health probe of the iTunes Search API, cached ~60s.
-   *
-   * WHY: isAvailable() gates whether the resolver even bothers attempting the
-   * iTunes fallback. A 1-result search is a minimal, cheap liveness check.
-   */
   async isAvailable(): Promise<boolean> {
     const cached = healthCache.get("itunes");
     if (cached !== undefined) return cached;
 
-    const probe = async (): Promise<boolean> => {
-      try {
-        await fetchJson(
-          "https://itunes.apple.com/search?term=test&media=music&entity=song&limit=1",
-          {
-            headers: {
-              "User-Agent":
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-              Accept: "application/json",
-            },
+    let result = false;
+    try {
+      await fetchJson(
+        "https://itunes.apple.com/search?term=test&media=music&entity=song&limit=1",
+        {
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            Accept: "application/json",
           },
-          9_000,
-        );
-        return true;
-      } catch {
-        return false;
-      }
-    };
-
-    const result = await probe();
+        },
+        9_000,
+      );
+      result = true;
+    } catch {
+      result = false;
+    }
     healthCache.set("itunes", result);
     return result;
   }
 }
 
-/**
- * Returns a NEW Track with iTunes-upgraded 600x600 artwork and matched:true.
- *
- * WHY: search results come from YouTube with small/large thumbnails; the client
- * wants hi-res cover art. We re-run the iTunes lookup (best-effort) and, on any
- * failure, safely return the input unchanged — enrichment must never break the
- * already-valid YouTube metadata.
- *
- * The returned track keeps its original id/source ('youtube'); only artwork and
- * the matched flag change.
- */
+/** Legacy single-track helper kept for compatibility; prefers batch helper in resolver. */
 export async function enrichFromItunes(track: Track): Promise<Track> {
-  try {
-    const parsed = parseTrackQuery({
-      title: track.title ?? "",
-      artist: track.artist ?? "",
-    });
-    const q = parsed.query || `${track.title} ${track.artist}`.trim();
-    if (!q) return track;
-    const term = encodeURIComponent(q);
-    const url = `https://itunes.apple.com/search?term=${term}&media=music&entity=song&limit=1`;
-    // Throttled + cached + 429-aware: the shared iTunes fan-out guard (see throttle.ts).
-    const data = await itunesFetchJson<ItunesSearchResponse>(url);
-
-    const first = data.results?.[0];
-    if (!first?.artworkUrl100) return track;
-
-    const upgraded = first.artworkUrl100.replace(ART_SMALL, "600x600bb");
-    return {
-      ...track,
-      artwork: upgraded.length > 0 ? upgraded : track.artwork,
-      matched: true,
-    };
-  } catch {
-    // Best-effort enrichment: preserve the original track on any failure.
-    return track;
-  }
+  const [res] = await enrichTracksBatch(
+    parseTrackQuery({ title: track.title, artist: track.artist }).query || track.title,
+    [track],
+  );
+  return res ?? track;
 }
