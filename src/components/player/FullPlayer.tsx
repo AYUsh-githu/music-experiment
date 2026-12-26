@@ -56,7 +56,6 @@ import {
 } from "@/lib/client/audioVisuals";
 import {
   registerVideoSlot,
-  toggleVideo,
   useIsVideoVisible,
 } from "@/lib/client/videoDockStore";
 import {
@@ -788,28 +787,23 @@ export default function FullPlayer() {
                   <button
                     type="button"
                     disabled={!isYouTubeEngine}
-                    onClick={toggleVideo}
                     aria-pressed={showDockedVideo}
                     aria-label={
                       !isYouTubeEngine
                         ? "Video is only available for YouTube streams"
-                        : showDockedVideo
-                          ? "Hide video and show artwork"
-                          : "Show video in place of artwork"
+                        : "YouTube video is docked in place of artwork"
                     }
                     title={
                       !isYouTubeEngine
                         ? "Video is only available for YouTube streams"
-                        : showDockedVideo
-                          ? "Hide video"
-                          : "Show video"
+                        : "YouTube video stays visible while playing"
                     }
                     className={cn(
                       "flex min-h-9 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors",
                       showDockedVideo
                         ? "bg-accent/15 text-accent ring-1 ring-accent/30"
-                        : "text-muted hover:bg-surface-2 hover:text-text",
-                      "disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted",
+                        : "text-muted",
+                      "disabled:cursor-not-allowed disabled:opacity-45",
                     )}
                   >
                     <Video className="h-4 w-4" />

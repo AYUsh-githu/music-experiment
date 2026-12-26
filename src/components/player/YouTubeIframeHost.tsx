@@ -1,30 +1,28 @@
 "use client";
 
 /**
- * Single-instance persistent YouTube IFrame Player host (frameless fixed overlay).
+ * Single-instance persistent YouTube IFrame Player host.
  *
- * Audio-continuity & Chromium/YouTube visibility invariants:
- *  - Portaled ONCE onto `document.body` (outside `<Shell>`'s opaque `z-[1]`
- *    stacking context), so it is NEVER unmounted, remounted, or re-parented
- *    when toggling Video ON/OFF, opening/closing Now Playing, or navigating.
- *  - Hidden / audio-only state (default): stays rendered inside the viewport at
- *    `position: fixed; bottom: 0; right: 0; width: 200px; height: 200px;
- *    opacity: 1; pointer-events: none; z-index: 0; overflow: hidden;` —
- *    completely covered by `<Shell>`'s opaque `z-[1]` background while
- *    remaining 100% visible to Chromium and YouTube's playback checks.
- *  - Docked / video-active state (only when Now Playing is open AND
- *    `isVideoVisible` is true AND `activeEngine === "youtube-iframe"`):
- *    elevates this exact same container to `z-index: 45` (above FullPlayer
- *    `z-40`, strictly below QueueDrawer `z-50` and Modal `z-[70]`) and aligns
- *    its rect straight to the registered artwork slot via DOM writes.
+ * Visibility & audio-continuity invariants:
+ *  - Portaled ONCE onto `document.body`, so the underlying `YT.Player` DOM node
+ *    is NEVER unmounted, remounted, or re-parented across route changes or
+ *    Now Playing open/close.
+ *  - Whenever `activeEngine === "youtube-iframe"` and a track is loaded, the
+ *    player is kept FULLY VISIBLE and unobstructed (`>= 200x200px`):
+ *      1. Now Playing artwork slot (`FullPlayer.tsx`) when Now Playing is open
+ *      2. Desktop sidebar rail artwork slot (`NowPlayingRail.tsx`) when mounted
+ *         and not covered by in-rail lyrics
+ *      3. Visible `200x200` docked corner panel on mobile (or fallback when
+ *         the rail slot is absent/covered)
+ *  - When idle or playing via the HTML5 `<audio>` iTunes preview fallback, the
+ *    container is parked cleanly off-interaction (`visibility: hidden`).
  */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { usePathname } from "next/navigation";
 import { usePlayer } from "@/lib/client/PlayerContext";
 import {
-  setVideoVisible,
-  useIsVideoVisible,
+  useIsRailVideoSlotObstructed,
+  useRailVideoSlotElement,
   useVideoSlotElement,
 } from "@/lib/client/videoDockStore";
 import {
@@ -32,7 +30,7 @@ import {
   YOUTUBE_IFRAME_HOST_ID,
 } from "@/lib/client/youtubeIframe";
 
-function applyHiddenStyle(el: HTMLElement): void {
+function applyIdleStyle(el: HTMLElement): void {
   el.style.top = "auto";
   el.style.left = "auto";
   el.style.bottom = "0px";
@@ -40,29 +38,45 @@ function applyHiddenStyle(el: HTMLElement): void {
   el.style.width = "200px";
   el.style.height = "200px";
   el.style.borderRadius = "0px";
-  el.style.opacity = "1";
+  el.style.opacity = "0";
+  el.style.visibility = "hidden";
   el.style.pointerEvents = "none";
   el.style.zIndex = "0";
+  el.style.boxShadow = "none";
+  el.style.border = "none";
+}
+
+function applyCornerPanelStyle(el: HTMLElement): void {
+  el.style.top = "auto";
+  el.style.left = "auto";
+  el.style.bottom =
+    "calc(56px + env(safe-area-inset-bottom) + var(--player-h, 64px) + 8px)";
+  el.style.right = "8px";
+  el.style.width = "200px";
+  el.style.height = "200px";
+  el.style.borderRadius = "12px";
+  el.style.opacity = "1";
+  el.style.visibility = "visible";
+  el.style.pointerEvents = "auto";
+  el.style.zIndex = "35";
+  el.style.boxShadow = "0 12px 32px rgba(0, 0, 0, 0.45)";
+  el.style.border = "1px solid var(--border)";
 }
 
 export default function YouTubeIframeHost() {
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const pathname = usePathname();
   const { activeEngine, currentTrack, nowPlayingOpen } = usePlayer();
-  const isVideoVisible = useIsVideoVisible();
-  const slotEl = useVideoSlotElement();
+  const fullSlotEl = useVideoSlotElement();
+  const railSlotEl = useRailVideoSlotElement();
+  const railObstructed = useIsRailVideoSlotObstructed();
 
-  const shouldDock =
-    nowPlayingOpen &&
-    isVideoVisible &&
-    activeEngine === "youtube-iframe" &&
-    Boolean(currentTrack) &&
-    Boolean(slotEl);
+  const isYouTubeActive =
+    activeEngine === "youtube-iframe" && Boolean(currentTrack);
 
-  // Adopt document.body once after mount so the persistent container lives as a
-  // sibling outside <Shell>'s opaque z-[1] stacking context.
+  // Adopt document.body once after mount so the persistent container lives in
+  // one stable root slot across the entire session.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPortalTarget(document.body);
@@ -76,40 +90,38 @@ export default function YouTubeIframeHost() {
     void ensureYouTubePlayerReady(el);
   }, [portalTarget]);
 
-  // Safety resets: closing Now Playing, switching away from YouTube engine, or
-  // navigating to another route returns immediately to hidden background audio.
-  useEffect(() => {
-    if (!nowPlayingOpen || activeEngine !== "youtube-iframe") {
-      setVideoVisible(false);
-    }
-  }, [nowPlayingOpen, activeEngine]);
-
-  const prevPathRef = useRef<string>(pathname);
-  useEffect(() => {
-    if (prevPathRef.current !== pathname) {
-      prevPathRef.current = pathname;
-      setVideoVisible(false);
-    }
-  }, [pathname]);
-
   // Synchronize fixed overlay rect straight to DOM styles (no state churn).
   useEffect(() => {
     if (!portalTarget) return;
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
 
-    if (!shouldDock || !slotEl) {
-      applyHiddenStyle(wrapper);
+    if (!isYouTubeActive) {
+      applyIdleStyle(wrapper);
       return;
     }
 
+    const activeSlot = nowPlayingOpen
+      ? fullSlotEl
+      : !railObstructed
+        ? railSlotEl
+        : null;
+
+    const zIndex = nowPlayingOpen ? "45" : "25";
+
     const syncRect = () => {
-      const rect = slotEl.getBoundingClientRect();
-      if (rect.width < 1 || rect.height < 1) {
-        applyHiddenStyle(wrapper);
+      if (!activeSlot) {
+        applyCornerPanelStyle(wrapper);
         return;
       }
-      const radius = window.getComputedStyle(slotEl).borderRadius || "12px";
+      const rect = activeSlot.getBoundingClientRect();
+      // Fall back to visible 200x200 corner panel when the slot is hidden (e.g.
+      // desktop rail on mobile viewport) or smaller than YouTube's 200x200 min.
+      if (rect.width < 180 || rect.height < 180) {
+        applyCornerPanelStyle(wrapper);
+        return;
+      }
+      const radius = window.getComputedStyle(activeSlot).borderRadius || "12px";
       wrapper.style.bottom = "auto";
       wrapper.style.right = "auto";
       wrapper.style.top = `${rect.top}px`;
@@ -118,13 +130,16 @@ export default function YouTubeIframeHost() {
       wrapper.style.height = `${rect.height}px`;
       wrapper.style.borderRadius = radius;
       wrapper.style.opacity = "1";
+      wrapper.style.visibility = "visible";
       wrapper.style.pointerEvents = "auto";
-      wrapper.style.zIndex = "45";
+      wrapper.style.zIndex = zIndex;
+      wrapper.style.boxShadow = "none";
+      wrapper.style.border = "none";
     };
 
     syncRect();
 
-    // Follow Now Playing entrance scale animation briefly so docking never lags.
+    // Follow entrance animations briefly so docking tracks smoothly.
     let rafId = 0;
     const settleUntil = performance.now() + 750;
     const settleLoop = () => {
@@ -137,7 +152,7 @@ export default function YouTubeIframeHost() {
 
     const ro =
       typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncRect) : null;
-    ro?.observe(slotEl);
+    if (activeSlot) ro?.observe(activeSlot);
 
     window.addEventListener("resize", syncRect, { passive: true });
     window.addEventListener("scroll", syncRect, { passive: true, capture: true });
@@ -147,9 +162,8 @@ export default function YouTubeIframeHost() {
       ro?.disconnect();
       window.removeEventListener("resize", syncRect);
       window.removeEventListener("scroll", syncRect, { capture: true });
-      applyHiddenStyle(wrapper);
     };
-  }, [portalTarget, shouldDock, slotEl]);
+  }, [portalTarget, isYouTubeActive, nowPlayingOpen, fullSlotEl, railSlotEl, railObstructed]);
 
   if (!portalTarget) return null;
 
@@ -157,7 +171,7 @@ export default function YouTubeIframeHost() {
     <div
       ref={wrapperRef}
       aria-label="YouTube video player"
-      aria-hidden={!shouldDock}
+      aria-hidden={!isYouTubeActive}
       className="fixed overflow-hidden bg-black"
       style={{
         bottom: "0px",
@@ -165,7 +179,8 @@ export default function YouTubeIframeHost() {
         width: "200px",
         height: "200px",
         borderRadius: "0px",
-        opacity: 1,
+        opacity: 0,
+        visibility: "hidden",
         pointerEvents: "none",
         zIndex: 0,
       }}

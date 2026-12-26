@@ -1,15 +1,17 @@
 "use client";
 
 /**
- * External store for YouTube video docking state inside Now Playing.
+ * External store for YouTube video docking state across visible slots:
+ *   1. Now Playing artwork slot (`FullPlayer.tsx`)
+ *   2. Desktop sidebar rail artwork slot (`NowPlayingRail.tsx`)
  *
  * Follows the `playState.ts` pattern (`useSyncExternalStore` + stable server
- * snapshots) so toggling `Video` or registering the artwork slot never forces
- * unrelated `usePlayer()` consumers to re-render.
+ * snapshots) so slot registration never forces unrelated `usePlayer()`
+ * consumers to re-render.
  */
 import { useSyncExternalStore } from "react";
 
-let videoVisible = false;
+let videoVisible = true;
 const visibilityListeners = new Set<() => void>();
 
 function emitVisibility(): void {
@@ -37,7 +39,7 @@ function subscribeVisibility(listener: () => void): () => void {
   };
 }
 
-const getVisibilityServerSnapshot = (): boolean => false;
+const getVisibilityServerSnapshot = (): boolean => true;
 
 export function useIsVideoVisible(): boolean {
   return useSyncExternalStore(
@@ -48,7 +50,7 @@ export function useIsVideoVisible(): boolean {
 }
 
 /* ------------------------------------------------------------------------- *
- * Dock target DOM element (the expanded Now Playing artwork slot)           *
+ * Dock target DOM element: Now Playing artwork slot                         *
  * ------------------------------------------------------------------------- */
 
 let slotElement: HTMLElement | null = null;
@@ -81,3 +83,59 @@ export function useVideoSlotElement(): HTMLElement | null {
   );
 }
 
+/* ------------------------------------------------------------------------- *
+ * Dock target DOM element: Desktop sidebar rail artwork slot                *
+ * ------------------------------------------------------------------------- */
+
+let railSlotElement: HTMLElement | null = null;
+let railSlotObstructed = false;
+const railSlotListeners = new Set<() => void>();
+
+function emitRailSlot(): void {
+  for (const listener of railSlotListeners) listener();
+}
+
+export function registerRailVideoSlot(el: HTMLElement | null): void {
+  if (railSlotElement === el) return;
+  railSlotElement = el;
+  emitRailSlot();
+}
+
+export function setRailVideoSlotObstructed(obstructed: boolean): void {
+  if (railSlotObstructed === obstructed) return;
+  railSlotObstructed = obstructed;
+  emitRailSlot();
+}
+
+export function getRailVideoSlotElement(): HTMLElement | null {
+  return railSlotElement;
+}
+
+export function isRailVideoSlotObstructed(): boolean {
+  return railSlotObstructed;
+}
+
+function subscribeRailSlot(listener: () => void): () => void {
+  railSlotListeners.add(listener);
+  return () => {
+    railSlotListeners.delete(listener);
+  };
+}
+
+export function useRailVideoSlotElement(): HTMLElement | null {
+  return useSyncExternalStore(
+    subscribeRailSlot,
+    getRailVideoSlotElement,
+    getSlotServerSnapshot,
+  );
+}
+
+const getObstructedServerSnapshot = (): boolean => false;
+
+export function useIsRailVideoSlotObstructed(): boolean {
+  return useSyncExternalStore(
+    subscribeRailSlot,
+    isRailVideoSlotObstructed,
+    getObstructedServerSnapshot,
+  );
+}
