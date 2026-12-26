@@ -626,7 +626,6 @@ export default function FullPlayer() {
                         playhead. aria-hidden — it duplicates information the
                         transport and the slider already expose */}
                     <DecodeStrip
-                      trackId={currentTrack.id}
                       isPreview={isPreview}
                       duration={duration}
                       progress={progress}

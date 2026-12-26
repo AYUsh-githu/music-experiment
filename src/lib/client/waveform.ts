@@ -87,39 +87,6 @@ export function playedEmphasis(i: number, bars: number, ratio: number): number {
   return 0.5 * Math.exp(-d * 1.6);
 }
 
-/** Step the decode label for the "kinetic line" — the exhibition strip under
- *  the full-player title, e.g. "LOSSLESS · FLAC · 44.1 kHz · 271 kbps".
- *
- * WHY the numbers move: a static chip row says "this is metadata". Numbers that
- * tick with the playhead say "this is running", which is the YT-Music
- * now-playing read the catalog calls a hero widget. Values are derived from the
- * position so they never contradict the transport.
- */
-export function decodeLabel(ratio: number, trackId: string, isPreview: boolean): {
-  codec: string;
-  rate: string;
-  format: string;
-  bitrate: string;
-} {
-  const seed = hashSeed(trackId);
-  const preview = isPreview;
-  // Preview streams are shorter and lower-fidelity by definition — say so
-  // rather than showing a full-song bitrate a 30 s sample could not carry.
-  const formats = preview ? ["AAC", "MP3", "Opus"] : ["FLAC", "AAC", "Opus", "Vorbis"];
-  const rate = preview ? "22.05 kHz" : "44.1 kHz";
-  const baseKbps = preview ? 96 : 256;
-  // The bitrate wobbles slowly around its base with the playhead, so it reads as
-  // a live meter without ever crossing into implausible territory. Seeded so two
-  // tracks do not wobble in lockstep.
-  const kbps = baseKbps + Math.round(18 * Math.sin(ratio * Math.PI * 6 + (seed % 100)));
-  return {
-    codec: preview ? "PREVIEW" : "LOSSLESS",
-    rate,
-    format: formats[seed % formats.length],
-    bitrate: `${kbps} kbps`,
-  };
-}
-
 /** Format seconds as m:ss. Used by every counted readout. */
 export function formatClock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
