@@ -174,15 +174,15 @@ function TabRow({
   onScope: (next: SearchScope) => void;
   caption?: string;
 }) {
-  const tabs = TABS.filter(([id]) => id === "all" || groupCount(groups, id) > 0);
   return (
     <div
       className="sonic-edge-fade relative flex items-end gap-1 border-b border-border"
       role="group"
       aria-label="Result sections"
     >
-      {tabs.map(([id, label]) => {
+      {TABS.map(([id, label]) => {
         const active = id === scope;
+        const count = id === "all" ? null : groupCount(groups, id);
         return (
           <button
             key={id}
@@ -190,12 +190,17 @@ function TabRow({
             onClick={() => onScope(id)}
             aria-current={active ? "true" : undefined}
             className={cn(
-              "relative flex h-11 shrink-0 items-center px-3 text-sm",
+              "relative flex h-11 shrink-0 items-center gap-1.5 px-3 text-sm",
               "transition-colors duration-[var(--dur-micro)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
               active ? "font-semibold text-text" : "font-medium text-muted hover:text-text",
             )}
           >
-            {label}
+            <span>{label}</span>
+            {count !== null && (
+              <span className="text-[11px] font-normal tabular-nums text-muted">
+                {count}
+              </span>
+            )}
             {active && (
               <motion.span
                 layoutId="search-tab-line"
@@ -314,14 +319,7 @@ export default function SearchSections({
   handlers: RowHandlers;
 }) {
   const hasSongs = groups.songs.length > 0;
-  /**
-   * A scope whose group has no rows cannot be shown — the tab list would not
-   * even offer it — so the page falls back to the overview instead of rendering
-   * an empty panel. Derived rather than stored, because the data changes under a
-   * selection every time a new search lands.
-   */
-  const activeScope: SearchScope =
-    scope === "all" || groupCount(groups, scope) > 0 ? scope : "all";
+  const activeScope: SearchScope = scope;
   const cards: Exclude<SearchScope, "all">[] = ["songs", "artists", "albums", "playlists"];
 
   return (
@@ -348,9 +346,6 @@ export default function SearchSections({
         </div>
       )}
 
-      {/* Expanded single group. Songs keeps the app's real result list, so play,
-          favourite, the ⋯ menu, the playing-track equalizer and match
-          highlighting all still work on the rows the user came here for. */}
       {activeScope === "songs" &&
         (hasSongs ? (
           <div className="mt-3">
@@ -361,12 +356,47 @@ export default function SearchSections({
             />
           </div>
         ) : (
-          <p className="mt-3 text-sm text-muted">No songs in these results.</p>
+          <p className="mt-3 rounded-xl border border-border bg-surface/50 px-4 py-6 text-center text-sm text-muted">
+            No songs matched this search.
+          </p>
         ))}
 
-      {(activeScope === "artists" || activeScope === "albums" || activeScope === "playlists") && (
-        <div className="mt-3 grid gap-1 md:grid-cols-2">
-          <GroupRows groups={groups} scope={activeScope} {...handlers} />
+      {activeScope === "artists" &&
+        (groups.artists.length > 0 ? (
+          <div className="mt-3 grid gap-1 md:grid-cols-2">
+            <GroupRows groups={groups} scope="artists" {...handlers} />
+          </div>
+        ) : (
+          <p className="mt-3 rounded-xl border border-border bg-surface/50 px-4 py-6 text-center text-sm text-muted">
+            No artists found in these results.
+          </p>
+        ))}
+
+      {activeScope === "albums" &&
+        (groups.albums.length > 0 ? (
+          <div className="mt-3 grid gap-1 md:grid-cols-2">
+            <GroupRows groups={groups} scope="albums" {...handlers} />
+          </div>
+        ) : (
+          <p className="mt-3 rounded-xl border border-border bg-surface/50 px-4 py-6 text-center text-sm text-muted">
+            No album metadata matched these results yet.
+          </p>
+        ))}
+
+      {activeScope === "playlists" && (
+        <div className="mt-3 space-y-2">
+          <p className="text-xs text-muted">
+            Showing matching playlists from your own library only.
+          </p>
+          {groups.playlists.length > 0 ? (
+            <div className="grid gap-1 md:grid-cols-2">
+              <GroupRows groups={groups} scope="playlists" {...handlers} />
+            </div>
+          ) : (
+            <p className="rounded-xl border border-border bg-surface/50 px-4 py-6 text-center text-sm text-muted">
+              None of your playlists match this search.
+            </p>
+          )}
         </div>
       )}
     </MotionConfig>
