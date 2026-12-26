@@ -127,7 +127,11 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
   return (
     <>
-      <div className="flex h-full bg-bg">
+      {/* Opaque z-[1] wrapper covers the z-0 hidden YouTube iframe during
+          audio-only playback while keeping it 100% visible to Chromium/YouTube.
+          AuroraBackdrop (-z-20), sonic-grain (-z-15), and PageAmbience (-z-10)
+          still paint right over bg-bg inside this stacking context. */}
+      <div className="relative z-[1] flex h-full bg-bg">
         <RouteTitle />
       {/* Route-change light sweep (Phase 8.5). Fixed, decoration-only, and
           re-keyed per pathname so it replays on navigation; removed outright

@@ -24,38 +24,28 @@
  * on the lyrics button needs no capability gate.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useNowPlaying, usePlaybackMode } from "@/lib/client/playState";
-import {
-  registerRailVideoSlot,
-  setRailVideoSlotObstructed,
-} from "@/lib/client/videoDockStore";
 import { useLyricsOptional } from "@/lib/client/LyricsProvider";
 import RailLyrics from "@/components/layout/RailLyrics";
 import { cn } from "@/components/track/cn";
 
 export default function NowPlayingRail() {
+  // Which track is loaded, if any. Null until the first play, which is why the
+  // whole card is absent on a cold start rather than showing an empty frame.
   const nowPlaying = useNowPlaying();
+  // The lyrics feed, read optionally: the rail must still render its cover if
+  // it is ever mounted outside the provider (a story, a test). `synced` only
+  // decides whether the toggle offers anything, never whether the cover draws.
   const lyrics = useLyricsOptional();
+  // Repeat / shuffle, read from their own channel so flipping shuffle repaints
+  // this caption and not the artwork beside it.
   const { repeat, shuffle } = usePlaybackMode();
   const [open, setOpen] = useState(false);
 
-  const hasLyrics = (lyrics?.synced?.length ?? 0) > 0;
-
-  useEffect(() => {
-    setRailVideoSlotObstructed(open && hasLyrics);
-    return () => {
-      setRailVideoSlotObstructed(false);
-    };
-  }, [open, hasLyrics]);
-
-  useEffect(() => {
-    return () => {
-      registerRailVideoSlot(null);
-    };
-  }, []);
-
   if (!nowPlaying) return null;
+
+  const hasLyrics = (lyrics?.synced?.length ?? 0) > 0;
   // "Shuffle · Repeat all" / "Shuffle" / "Repeat one" / null. Built from the
   // two flags so the wording lives in one place.
   const modeLabel = [
@@ -77,14 +67,11 @@ export default function NowPlayingRail() {
   };
 
   return (
-    <div className="px-2.5 pb-3">
+    <div className="px-3 pb-3">
       <div className="relative overflow-hidden rounded-xl border border-border bg-surface">
-        {/* The cover / YouTube dock slot. `px-2.5` on a `w-56` (224px) sidebar
-            gives >= 200px inner width so YouTube's embed stays compliant. */}
-        <div
-          ref={registerRailVideoSlot}
-          className="relative aspect-square w-full min-h-[200px]"
-        >
+        {/* The cover. `aspect-square` keeps the card's height stable across
+            every artwork, so the rail never reflows on a track change. */}
+        <div className="relative aspect-square w-full">
           {nowPlaying.artwork ? (
             // eslint-disable-next-line @next/next/no-img-element -- rail cover; a plain img reuses the cached artwork URL
             <img
