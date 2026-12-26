@@ -11,9 +11,19 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Sonic — Free Music Streaming",
+  title: {
+    default: "Sonic — Free Music Streaming",
+    template: "%s · Sonic — Free Music Streaming",
+  },
   description:
     "A keyless, personal music streaming app. For personal testing/education only.",
+  openGraph: {
+    title: "Sonic — Free Music Streaming",
+    description:
+      "A keyless, personal music streaming app powered by the official YouTube IFrame Player with iTunes 30-second preview fallback.",
+    type: "website",
+    siteName: "Sonic",
+  },
   icons: {
     icon: [
       { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
