@@ -272,10 +272,11 @@ export function isYouTubePlayerReady(): boolean {
   return Boolean(playerInstance && playerReady);
 }
 
-export function ytLoadVideo(videoId: string): boolean {
+export function ytLoadVideo(videoId: string, startSeconds = 0): boolean {
   if (!playerInstance || !playerReady) return false;
   try {
-    playerInstance.loadVideoById(videoId, 0);
+    const start = Number.isFinite(startSeconds) && startSeconds > 0 ? startSeconds : 0;
+    playerInstance.loadVideoById(videoId, start);
     return true;
   } catch {
     return false;

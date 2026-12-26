@@ -80,6 +80,7 @@ interface PersistedSnapshot {
   currentIndex: number;
   repeat: RepeatMode;
   shuffle: boolean;
+  positionSec?: number;
 }
 
 const STORAGE_KEY = "sonic.player.v1";
@@ -384,6 +385,8 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
   // gesture intending something new; per §5.2 we don't announce that track. Set
   // by the restore effect so the now-playing toast skips its first resume.
   const restoredPlayingIdRef = useRef<string | null>(null);
+  /** Saved position (seconds) waiting to be applied once the restored track plays. */
+  const pendingRestorePosRef = useRef<{ trackId: string; positionSec: number } | null>(null);
 
   /* ---------------------- radio autoplay (plan §4.1) ---------------------- */
 
@@ -909,7 +912,13 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         }
         ytSetVolume(stateRef.current.volume);
         ytSetMuted(stateRef.current.muted);
-        const loaded = ytLoadVideo(ytVideoId);
+        const pendingPos = pendingRestorePosRef.current;
+        const startSec =
+          pendingPos && pendingPos.trackId === t.id ? pendingPos.positionSec : 0;
+        if (pendingPos && pendingPos.trackId === t.id) {
+          pendingRestorePosRef.current = null;
+        }
+        const loaded = ytLoadVideo(ytVideoId, startSec);
         if (!loaded) {
           handleIframeFailureRef.current(t, sessionId, { kind: "iframe_error" });
           return;
@@ -1427,7 +1436,20 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       // Remember the restored track so the "now playing" toast skips announcing
       // it on its first resume (reload-restore is not a fresh play intent).
       const restored = snap.queue[snap.currentIndex];
-      if (restored) restoredPlayingIdRef.current = restored.id;
+      if (restored) {
+        restoredPlayingIdRef.current = restored.id;
+        if (
+          typeof snap.positionSec === "number" &&
+          Number.isFinite(snap.positionSec) &&
+          snap.positionSec > 0
+        ) {
+          pendingRestorePosRef.current = {
+            trackId: restored.id,
+            positionSec: snap.positionSec,
+          };
+          setProgress(snap.positionSec);
+        }
+      }
       const repeat =
         snap.repeat === "off" || snap.repeat === "all" || snap.repeat === "one"
           ? snap.repeat
@@ -1446,24 +1468,54 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     persistReadyRef.current = true;
   }, []);
 
+  const persistSnapshotNow = useCallback((positionOverride?: number) => {
+    const s = stateRef.current;
+    if (!persistReadyRef.current) return;
+    try {
+      const rawPos = positionOverride ?? getProgress();
+      const positionSec =
+        Number.isFinite(rawPos) && rawPos > 0 ? Math.floor(rawPos) : undefined;
+      const snapshot: PersistedSnapshot = {
+        queue: s.queue,
+        currentIndex: s.currentIndex,
+        repeat: s.repeat,
+        shuffle: s.shuffle,
+        ...(positionSec !== undefined ? { positionSec } : {}),
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // Quota/private-mode failures are non-fatal.
+    }
+  }, []);
+
   // Persist queue/index/repeat/shuffle once initial restore has settled.
   useEffect(() => {
     if (!persistReadyRef.current) {
       if (state.queue.length === 0) return;
       persistReadyRef.current = true;
     }
-    try {
-      const snapshot: PersistedSnapshot = {
-        queue: state.queue,
-        currentIndex: state.currentIndex,
-        repeat: state.repeat,
-        shuffle: state.shuffle,
+    persistSnapshotNow();
+  }, [state.queue, state.currentIndex, state.repeat, state.shuffle, persistSnapshotNow]);
+
+  // Save playback position every 5s while playing and on pagehide.
+  useEffect(() => {
+    const onPageHide = () => {
+      persistSnapshotNow();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    if (!state.playing) {
+      return () => {
+        window.removeEventListener("pagehide", onPageHide);
       };
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
-    } catch {
-      // Quota/private-mode failures are non-fatal.
     }
-  }, [state.queue, state.currentIndex, state.repeat, state.shuffle]);
+    const id = window.setInterval(() => {
+      persistSnapshotNow();
+    }, 5_000);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [state.playing, persistSnapshotNow]);
 
   /* ---------------------------- actions ------------------------------ */
 
