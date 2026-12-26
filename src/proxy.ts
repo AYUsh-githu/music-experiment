@@ -22,6 +22,7 @@ import {
   classifyApiRateBucket,
   consumeRateLimit,
   evaluateApiRequest,
+  extractClientIpKey,
   isAllowedAuthority,
   isAllowedCorsOrigin,
   loadApiGuardConfig,
@@ -89,7 +90,9 @@ export function proxy(request: NextRequest): NextResponse {
     pathname,
     request.nextUrl.searchParams,
   );
-  const rateDecision = consumeRateLimit(bucketKey);
+  const rateDecision = consumeRateLimit(bucketKey, {
+    clientKey: extractClientIpKey(request.headers),
+  });
   if (rateDecision.limited) {
     const err: ApiError = {
       ok: false,

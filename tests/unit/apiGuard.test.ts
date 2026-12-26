@@ -308,6 +308,39 @@ describe("apiGuard token-bucket rate limiter & R3 input validators", () => {
     assert.equal(consumeRateLimit("healthDeep", { store, now: clock }).limited, false);
   });
 
+  it("isolates rate buckets per client IP and bounds map size", () => {
+    const store = createRateLimiterStore();
+    const now = 5_000_000;
+
+    for (let i = 0; i < 20; i += 1) {
+      assert.equal(
+        consumeRateLimit("stream", { store, now, clientKey: "1.1.1.1" }).limited,
+        false,
+      );
+    }
+    assert.equal(
+      consumeRateLimit("stream", { store, now, clientKey: "1.1.1.1" }).limited,
+      true,
+    );
+    // Different visitor IP gets its own independent bucket.
+    assert.equal(
+      consumeRateLimit("stream", { store, now, clientKey: "2.2.2.2" }).limited,
+      false,
+    );
+
+    // Bounded map evicts oldest entry once maxBuckets is reached.
+    const smallStore = createRateLimiterStore();
+    for (let i = 0; i < 5; i += 1) {
+      consumeRateLimit("browse", {
+        store: smallStore,
+        now,
+        clientKey: `10.0.0.${i}`,
+        maxBuckets: 3,
+      });
+    }
+    assert.equal(smallStore.size, 3);
+  });
+
   it("enforces R3 query limits on text params, videoId, and numeric bounds", () => {
     assert.equal(parseRequiredTextParam("   ", "search query").ok, false);
     assert.equal(parseRequiredTextParam("a".repeat(201), "search query").ok, false);

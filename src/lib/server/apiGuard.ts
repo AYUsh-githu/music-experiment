@@ -263,14 +263,31 @@ export const RATE_LIMIT_RULES: Readonly<Record<RateLimitBucketKey, RateLimitRule
   healthDeep: { capacity: 3, refillPerMs: 1 / 20_000 }, // 1 token per 20 seconds
 };
 
+/** Hard bound on stored `(routeClass, clientIp)` buckets to avoid unbounded RAM growth. */
+export const MAX_RATE_LIMIT_BUCKETS = 2_048;
+
 interface BucketState {
   tokens: number;
   lastRefillMs: number;
 }
 
-export type RateLimiterStore = Map<RateLimitBucketKey, BucketState>;
+export type RateLimiterStore = Map<string, BucketState>;
 
-const RATE_STORE_KEY = "__sonic_api_rate_buckets_v1__";
+const RATE_STORE_KEY = "__sonic_api_rate_buckets_v2__";
+
+/** Extracts a bounded client IP key from forwarded proxy headers (fallback `"local"`). */
+export function extractClientIpKey(headers: {
+  get(name: string): string | null;
+}): string {
+  const xff = headers.get("x-forwarded-for");
+  if (xff) {
+    const first = xff.split(",")[0]?.trim();
+    if (first && first.length <= 64) return first;
+  }
+  const realIp = headers.get("x-real-ip")?.trim();
+  if (realIp && realIp.length <= 64) return realIp;
+  return "local";
+}
 
 export function getGlobalRateLimiterStore(): RateLimiterStore {
   const g = globalThis as Record<string, unknown>;
@@ -319,7 +336,7 @@ export type RateLimitDecision =
 
 export function consumeRateLimit(
   bucketKey: RateLimitBucketKey | null,
-  options?: { store?: RateLimiterStore; now?: number },
+  options?: { store?: RateLimiterStore; now?: number; clientKey?: string; maxBuckets?: number },
 ): RateLimitDecision {
   if (!bucketKey) {
     return { limited: false, remaining: Infinity };
@@ -328,19 +345,30 @@ export function consumeRateLimit(
   const rule = RATE_LIMIT_RULES[bucketKey];
   const store = options?.store ?? getGlobalRateLimiterStore();
   const now = options?.now ?? Date.now();
+  const clientKey = (options?.clientKey ?? "local").trim() || "local";
+  const maxBuckets = options?.maxBuckets ?? MAX_RATE_LIMIT_BUCKETS;
+  const mapKey = `${bucketKey}:${clientKey}`;
 
-  const existing = store.get(bucketKey);
+  const existing = store.get(mapKey);
+  if (!existing && store.size >= maxBuckets) {
+    // Evict oldest inserted bucket (Map preserves insertion order).
+    const oldestKey = store.keys().next().value;
+    if (oldestKey !== undefined) store.delete(oldestKey);
+  }
   const prevTokens = existing ? existing.tokens : rule.capacity;
   const elapsedMs = existing ? Math.max(0, now - existing.lastRefillMs) : 0;
   const currentTokens = Math.min(rule.capacity, prevTokens + elapsedMs * rule.refillPerMs);
 
+  // Refresh insertion order so active clients stay hot.
+  if (existing) store.delete(mapKey);
+
   if (currentTokens >= 1) {
     const nextTokens = currentTokens - 1;
-    store.set(bucketKey, { tokens: nextTokens, lastRefillMs: now });
+    store.set(mapKey, { tokens: nextTokens, lastRefillMs: now });
     return { limited: false, remaining: Math.floor(nextTokens) };
   }
 
-  store.set(bucketKey, { tokens: currentTokens, lastRefillMs: now });
+  store.set(mapKey, { tokens: currentTokens, lastRefillMs: now });
   const needed = 1 - currentTokens;
   const retryAfterSec = Math.max(1, Math.ceil(needed / rule.refillPerMs / 1000));
   return {
