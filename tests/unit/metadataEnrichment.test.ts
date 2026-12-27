@@ -22,7 +22,7 @@ function yt(id: string, title: string, artist: string, duration: number): Track 
 
 describe("batched metadata enrichment", () => {
   it("bumps SEARCH_FILTER_VERSION so stale cached searches roll cleanly", () => {
-    assert.ok(SEARCH_FILTER_VERSION >= 3);
+    assert.ok(SEARCH_FILTER_VERSION >= 4);
   });
 
   it("matches label-channel tracks on title and duration and sets artist, album, artwork, matched", () => {

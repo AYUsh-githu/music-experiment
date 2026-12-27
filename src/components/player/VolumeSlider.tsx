@@ -26,7 +26,7 @@
  * an instant (still fully usable) resize.
  */
 
-import { useId, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { DUR } from "@/lib/client/motion";
 import { useArtworkThemeColor } from "@/lib/client/ArtworkTheme";
 import { OWNED_KEYS_ATTR } from "@/lib/client/useGlobalKeyboardShortcuts";
@@ -52,7 +52,6 @@ export default function VolumeSlider({ volume, onChange, className = "" }: Volum
   const [dragging, setDragging] = useState(false);
   // Track the active pointer so move/up only react to OUR drag.
   const pointerIdRef = useRef<number | null>(null);
-  const labelId = useId();
   // Artwork tint (§3.1): volume rail picks up the current cover's color.
   const artworkColor = useArtworkThemeColor();
 
@@ -130,9 +129,6 @@ export default function VolumeSlider({ volume, onChange, className = "" }: Volum
     // shrink below the thumb's box and pushed the volume row 6px past the
     // full-player column, which became a horizontal scrollbar on narrow screens.
     <div className={cn("relative h-11 min-w-0 flex-1 touch-none select-none", className)}>
-      <p id={labelId} className="sr-only">
-        Volume
-      </p>
       {/* Visual track (thin) — decorative, sits under the interactive layer. */}
       <div className="pointer-events-none absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-surface-2">
         {/* Fill: scaleX from the left, never width. Tinted accent → artwork. */}
@@ -150,7 +146,7 @@ export default function VolumeSlider({ volume, onChange, className = "" }: Volum
       {/* Interactive layer = the slider. Full-height (h-11) hit area. */}
       <div
         role="slider"
-        aria-labelledby={labelId}
+        aria-label="Volume"
         // Same opt-out as ProgressBar: this slider owns ArrowUp/Down while
         // focused, so the global handler must stand down. Without it a single
         // Arrow press steps the volume twice (local + global) non-deterministically.

@@ -35,6 +35,9 @@ export default function RouteTitle() {
       .filter((k) => (k === "/" ? path === "/" : path.startsWith(k)))
       .sort((a, b) => b.length - a.length)[0];
     const section = key ? TITLES[key] : undefined;
+    if (!section && typeof document !== "undefined" && document.querySelector("[data-sonic-not-found]")) {
+      return;
+    }
     document.title = section ? `${section} · ${SUFFIX}` : SUFFIX;
   }, [path]);
 

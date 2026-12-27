@@ -5,7 +5,7 @@
 import type { Track } from "@/lib/types";
 
 /** Bump when filtering/enrichment rules change so cached `/api/search` & `/api/trending` rows roll cleanly. */
-export const SEARCH_FILTER_VERSION = 3;
+export const SEARCH_FILTER_VERSION = 4;
 
 export const DEFAULT_SEARCH_MIN_DURATION_SEC = 30;
 export const DEFAULT_SEARCH_MAX_DURATION_SEC = 900;
@@ -99,7 +99,36 @@ const DEMOTE_MARKER_RE_LIST: readonly { termRe: RegExp }[] = [
   { termRe: /\bteaser\b/i },
   { termRe: /\breview\b/i },
   { termRe: /\bhow\s+to\s+play\b/i },
+  { termRe: /\bv2edit\b/i },
+  { termRe: /[\(\[]\s*[^)\]]*\bedits?\b[^)\]]*[\)\]]/i },
+  { termRe: /•/ },
+  { termRe: /\bspeed\s*up\b/i },
+  { termRe: /\bsped\s*up\b/i },
+  { termRe: /\bslowed\b/i },
+  { termRe: /\breverb\b/i },
+  { termRe: /\bloop\b/i },
+  { termRe: /\b\d+\s*hours?\b/i },
+  { termRe: /\bcover\b/i },
+  { termRe: /\bscene\s*pack\b/i },
+  { termRe: /\bmontage\b/i },
+  { termRe: /\bamv\b/i },
+  { termRe: /\btribute\b/i },
+  { termRe: /\bshorts?\b/i },
+  { termRe: /\btiktok\b/i },
 ];
+
+/** Obvious non-music gaming / commentary / fan-edit uploads dropped in strict mode. */
+const NON_MUSIC_DROP_RE =
+  /\b(?:gorilla\s*tag|starboyvr|dark\s*knight\s*trilogy|frauds|gaming|gameplay|commentary|scene\s*pack|v2edit)\b/i;
+
+/** Fan-edit bullet pattern (`Bruce Wayne • Starboy`, `Tony Stark • Starboy`, etc.). */
+const FAN_EDIT_BULLET_RE = /•/;
+
+function isNonMusicOrFanEdit(title: string, query: string): boolean {
+  if (NON_MUSIC_DROP_RE.test(title) && !NON_MUSIC_DROP_RE.test(query)) return true;
+  if (FAN_EDIT_BULLET_RE.test(title) && !FAN_EDIT_BULLET_RE.test(query)) return true;
+  return false;
+}
 
 function shouldDemoteTitle(title: string, query: string): boolean {
   for (const { termRe } of DEMOTE_MARKER_RE_LIST) {
@@ -147,8 +176,13 @@ export function filterSongCandidates(
       continue;
     }
 
-    // 3. Long / compilation checks in strict mode only.
+    // 3. Long / compilation / non-music fan-edit checks in strict mode only.
     if (!relaxed) {
+      if (isNonMusicOrFanEdit(track.title, query)) {
+        dropped.push({ id: track.id, reason: "compilation" });
+        fallbackPool.push(track);
+        continue;
+      }
       if (dur > cfg.maxDurationSec) {
         dropped.push({ id: track.id, reason: "long" });
         fallbackPool.push(track);
@@ -156,6 +190,11 @@ export function filterSongCandidates(
       }
       if (dur > cfg.compilationSec && COMPILATION_MARKER_RE.test(track.title)) {
         dropped.push({ id: track.id, reason: "compilation" });
+        fallbackPool.push(track);
+        continue;
+      }
+      if (dur > cfg.compilationSec && shouldDemoteTitle(track.title, query)) {
+        dropped.push({ id: track.id, reason: "long" });
         fallbackPool.push(track);
         continue;
       }

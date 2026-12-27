@@ -39,8 +39,8 @@ export interface ResolvedStream {
   cached?: boolean;
 }
 
-/** Default time budget for iTunes artwork enrichment on `/api/search` (ms). */
-export const SEARCH_ENRICH_BUDGET_MS = 700;
+/** Default time budget for iTunes/Deezer enrichment on `/api/search` (ms). */
+export const SEARCH_ENRICH_BUDGET_MS = 2_000;
 /** Larger enrichment budget used for `/api/trending` hourly builds (ms). */
 export const TRENDING_ENRICH_BUDGET_MS = 2_500;
 
@@ -57,6 +57,18 @@ export interface SearchTracksOptions {
   onEnriched?: (tracks: Track[]) => void;
 }
 
+function rankEnrichedTracks(tracks: Track[], query: string): Track[] {
+  const queryWantsCover = /\bcover\b/i.test(query);
+  return [...tracks].sort((a, b) => {
+    const aCover = !queryWantsCover && /\bcover\b/i.test(a.title);
+    const bCover = !queryWantsCover && /\bcover\b/i.test(b.title);
+    if (aCover !== bCover) return aCover ? 1 : -1;
+    const aMatched = a.matched ? 1 : 0;
+    const bMatched = b.matched ? 1 : 0;
+    return bMatched - aMatched;
+  });
+}
+
 /** Searches YouTube and time-boxes ONE batched iTunes (+ optional Deezer) enrichment call. */
 export async function searchTracks(
   q: string,
@@ -67,7 +79,7 @@ export async function searchTracks(
   if (tracks.length === 0) return [];
 
   const budgetMs = opts?.enrichBudgetMs ?? getSearchEnrichBudgetMs();
-  const batchPromise = enrichTracksBatch(q, tracks);
+  const batchPromise = enrichTracksBatch(q, tracks).then((full) => rankEnrichedTracks(full, q));
 
   if (budgetMs <= 0) {
     if (opts?.onEnriched) {

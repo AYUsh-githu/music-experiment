@@ -35,8 +35,13 @@ describe("text cleaners & match normalizers", () => {
       ["Full Video: Naatu Naatu Song (Telugu) | RRR Songs | NTR,Ram Charan", "Naatu Naatu"],
       ["Training Season (Live from the Royal Albert Hall) [Official Performance Video]", "Training Season"],
       ["Die For You (Remix / Lyric Video)", "Die For You"],
-      ['Kesariya (From "Brahmastra")', "Kesariya"],
+      ["Kesariya (From \"Brahmastra\")", "Kesariya"],
       ['Kesariya - From "Brahmastra"', "Kesariya"],
+      ["Kesariya 8K/4K", "Kesariya"],
+      ["Kesariya Full Song", "Kesariya"],
+      ["Naacho Naacho (Full Video) RRR", "Naacho Naacho"],
+      ["RRR: Naatu Naatu Song", "Naatu Naatu"],
+      ["The Weeknd - Starboy (Extended)", "The Weeknd - Starboy"],
       ["Track (Part 2) Radio Mix", "Track (Part 2) Radio Mix"],
       ["   Plain Song   ", "Plain Song"],
       ["", ""],
@@ -93,6 +98,30 @@ describe("text cleaners & match normalizers", () => {
         "WaterTower Music",
       ),
       { title: "Cornfield Chase", artist: "Hans Zimmer" },
+    );
+
+    assert.deepEqual(
+      parseYouTubeMetadata(
+        "The Weeknd - Starboy ft. Daft Punk",
+        "7clouds",
+      ),
+      { title: "Starboy", artist: "The Weeknd" },
+    );
+
+    assert.deepEqual(
+      parseYouTubeMetadata(
+        "The Weeknd - Starboy (Extended)",
+        "7clouds",
+      ),
+      { title: "Starboy", artist: "The Weeknd" },
+    );
+
+    assert.deepEqual(
+      parseYouTubeMetadata(
+        "RRR: Naatu Naatu Song",
+        "T-Series Telugu",
+      ),
+      { title: "Naatu Naatu", artist: "T-Series Telugu" },
     );
 
     // Hans Zimmer - Time (Official Audio) produces clean query for Saavn/iTunes

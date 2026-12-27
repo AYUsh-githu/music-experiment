@@ -199,6 +199,45 @@ describe("searchFilter", () => {
     });
   });
 
+  it("drops fan edits / gaming commentary and demotes covers for music queries (SON-05)", () => {
+    const original = makeTrack("starboy", "Starboy", 230, "The Weeknd");
+    const bruce = makeTrack(
+      "bruce",
+      "Bruce Wayne (Dark Knight Trilogy) • Starboy (V2Edit)",
+      210,
+      "Edit Channel",
+    );
+    const tony = makeTrack("tony", "Tony Stark • Starboy", 195, "Marvel Edits");
+    const peter = makeTrack("peter", "Peter Parker • Starboy", 180, "Spider Edits");
+    const gorilla = makeTrack(
+      "gorilla",
+      "Gorilla Tag Is Ran By Frauds (StarBoyVR, 9:54)",
+      594,
+      "Commentary Guy",
+    );
+    const slowed = makeTrack("slowed", "Starboy (Slowed + Reverb)", 260, "Vibe");
+
+    const filtered = filterSongCandidates(
+      [bruce, original, tony, peter, gorilla, slowed],
+      "Starboy",
+    );
+    assert.deepEqual(
+      filtered.kept.map((t) => t.videoId),
+      ["starboy", "slowed"],
+    );
+    assert.equal(filtered.demotedCount, 1);
+    assert.equal(filtered.dropped.length, 4);
+
+    // Covers are demoted below original tracks when query doesn't request covers.
+    const naatuOrig = makeTrack("orig", "Naatu Naatu", 214, "T-Series Telugu");
+    const naatuCover = makeTrack("cov", "RRR: Naatu Naatu Song (Cover)", 210, "Marla Malvins");
+    const naatuRes = filterSongCandidates([naatuCover, naatuOrig], "Naatu Naatu");
+    assert.deepEqual(
+      naatuRes.kept.map((t) => t.videoId),
+      ["orig", "cov"],
+    );
+  });
+
   it("normalizes YouTube channel artist suffixes safely", () => {
     assert.equal(normalizeChannelArtist("Queen Official"), "Queen");
     assert.equal(normalizeChannelArtist("Ed Sheeran - Topic"), "Ed Sheeran");

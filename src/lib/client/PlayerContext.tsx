@@ -74,19 +74,18 @@ import {
   markPlayEventRecorded,
   shouldRecordPlayEvent,
 } from "./historyGuard";
+import {
+  buildPlayerSnapshot,
+  clampRestorePosition,
+  parsePlayerSnapshot,
+  type PersistedPlayerSnapshot,
+} from "./playerSnapshot";
 
 /* -------------------------------------------------------------------------- */
 /* State & persistence helpers                                                */
 /* -------------------------------------------------------------------------- */
 
-/** Persisted slice; derived from QueueState so it matches what we save. */
-interface PersistedSnapshot {
-  queue: Track[];
-  currentIndex: number;
-  repeat: RepeatMode;
-  shuffle: boolean;
-  positionSec?: number;
-}
+type PersistedSnapshot = PersistedPlayerSnapshot;
 
 const STORAGE_KEY = "sonic.player.v1";
 /** Persisted loudness preference key. The spec (§ WS1 / F10) mandates `sonic.volume`;
@@ -125,17 +124,7 @@ function loadVolumePref(): { volume: number; muted: boolean } {
 /** Wrap IndexedDB/localStorage access so a blocked/quirked browser can't crash the player. */
 function loadPersistedSnapshot(): PersistedSnapshot | null {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      Array.isArray((parsed as PersistedSnapshot).queue)
-    ) {
-      return parsed as PersistedSnapshot;
-    }
-    return null;
+    return parsePlayerSnapshot(window.localStorage.getItem(STORAGE_KEY));
   } catch {
     return null;
   }
@@ -768,6 +757,16 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
             iframeLastDurationRef.current = dur;
             dispatch({ type: "SET_DURATION", duration: dur });
           }
+          const pendingYtPos = pendingRestorePosRef.current;
+          if (pendingYtPos && curTrack.id === pendingYtPos.trackId) {
+            pendingRestorePosRef.current = null;
+            const cur = ytGetCurrentTime();
+            const target = clampRestorePosition(pendingYtPos.positionSec, dur || curTrack.duration || 0);
+            if (target > 0 && cur < target - 1.5) {
+              ytSeek(target);
+              setProgress(target);
+            }
+          }
           startProgressPoll();
           const s = stateRef.current;
           if (
@@ -932,10 +931,9 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         ytSetMuted(stateRef.current.muted);
         const pendingPos = pendingRestorePosRef.current;
         const startSec =
-          pendingPos && pendingPos.trackId === t.id ? pendingPos.positionSec : 0;
-        if (pendingPos && pendingPos.trackId === t.id) {
-          pendingRestorePosRef.current = null;
-        }
+          pendingPos && pendingPos.trackId === t.id
+            ? Math.floor(pendingPos.positionSec)
+            : 0;
         const loaded = ytLoadVideo(ytVideoId, startSec);
         if (!loaded) {
           handleIframeFailureRef.current(t, sessionId, { kind: "iframe_error" });
@@ -1213,9 +1211,19 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     })();
   }, []);
 
-  // Reset progress external store whenever the bound track changes (mirroring
-  // the reducer's previous `progress: 0` resets cleanly outside React state).
+  // Reset progress external store whenever the bound track changes — EXCEPT on
+  // the initial reload-restore mount where `pendingRestorePosRef` holds the
+  // saved `positionSec` to display without autoplaying (SON-01).
+  const prevLoadedTrackIdRef = useRef<string | null>(null);
   useEffect(() => {
+    const nextId = state.loadedTrack?.id ?? null;
+    if (prevLoadedTrackIdRef.current === nextId) return;
+    const isInitialRestore =
+      prevLoadedTrackIdRef.current === null &&
+      nextId !== null &&
+      pendingRestorePosRef.current?.trackId === nextId;
+    prevLoadedTrackIdRef.current = nextId;
+    if (isInitialRestore) return;
     setProgress(0);
   }, [state.loadedTrack]);
 
@@ -1307,21 +1315,34 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         // setPositionState can throw on unsupported platforms; position sync is best-effort.
       }
     };
-    const onLoadedMetadata = () => {
+    const applyPendingSeek = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         dispatch({ type: "SET_DURATION", duration: audio.duration });
       }
-      const pending = resumePositionRef.current;
       const curTrack = stateRef.current.loadedTrack;
-      if (!pending || !curTrack || pending.trackId !== curTrack.id) return;
-      resumePositionRef.current = null;
-      const dur = Number.isFinite(audio.duration)
-        ? audio.duration
-        : stateRef.current.duration;
-      const target =
-        dur > 0
-          ? Math.min(pending.seconds, Math.max(0, dur - 0.25))
-          : pending.seconds;
+      if (!curTrack) return;
+
+      const resumePending = resumePositionRef.current;
+      const restorePending = pendingRestorePosRef.current;
+      const pendingSeconds =
+        resumePending && resumePending.trackId === curTrack.id
+          ? resumePending.seconds
+          : restorePending && restorePending.trackId === curTrack.id
+            ? restorePending.positionSec
+            : 0;
+      if (pendingSeconds <= 0) return;
+
+      const dur =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : stateRef.current.duration;
+      const target = clampRestorePosition(pendingSeconds, dur);
+      if (resumePending && resumePending.trackId === curTrack.id) {
+        resumePositionRef.current = null;
+      }
+      if (restorePending && restorePending.trackId === curTrack.id) {
+        pendingRestorePosRef.current = null;
+      }
       if (target > 0) {
         audio.currentTime = target;
         setProgress(target);
@@ -1330,6 +1351,8 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
         void audio.play().catch(() => undefined);
       }
     };
+    const onLoadedMetadata = applyPendingSeek;
+    const onCanPlay = applyPendingSeek;
     const onDurationChange = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         dispatch({ type: "SET_DURATION", duration: audio.duration });
@@ -1410,6 +1433,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
 
     audio.addEventListener("timeupdate", onTimeUpdate);
     audio.addEventListener("loadedmetadata", onLoadedMetadata);
+    audio.addEventListener("canplay", onCanPlay);
     audio.addEventListener("durationchange", onDurationChange);
     audio.addEventListener("playing", onPlaying);
     audio.addEventListener("pause", onPause);
@@ -1418,6 +1442,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     return () => {
       audio.removeEventListener("timeupdate", onTimeUpdate);
       audio.removeEventListener("loadedmetadata", onLoadedMetadata);
+      audio.removeEventListener("canplay", onCanPlay);
       audio.removeEventListener("durationchange", onDurationChange);
       audio.removeEventListener("playing", onPlaying);
       audio.removeEventListener("pause", onPause);
@@ -1433,6 +1458,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       cancelPendingRecovery();
       consecutiveSkipsRef.current = 0;
       resumePositionRef.current = null;
+      pendingRestorePosRef.current = null;
       dispatch({ type: "PLAY_TRACK", track });
     },
     [cancelPendingRecovery]
@@ -1443,6 +1469,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
       cancelPendingRecovery();
       consecutiveSkipsRef.current = 0;
       resumePositionRef.current = null;
+      pendingRestorePosRef.current = null;
       dispatch({ type: "PLAY_QUEUE", tracks, index, seed: makeSeed() });
     },
     [cancelPendingRecovery]
@@ -1503,16 +1530,23 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     const s = stateRef.current;
     if (!persistReadyRef.current) return;
     try {
-      const rawPos = positionOverride ?? getProgress();
-      const positionSec =
-        Number.isFinite(rawPos) && rawPos > 0 ? Math.floor(rawPos) : undefined;
-      const snapshot: PersistedSnapshot = {
+      const livePos = positionOverride ?? getProgress();
+      const pending = pendingRestorePosRef.current;
+      const fallbackRestorePos =
+        livePos <= 0 &&
+        !s.playing &&
+        pending &&
+        s.loadedTrack &&
+        pending.trackId === s.loadedTrack.id
+          ? pending.positionSec
+          : undefined;
+      const snapshot = buildPlayerSnapshot({
         queue: s.queue,
         currentIndex: s.currentIndex,
         repeat: s.repeat,
         shuffle: s.shuffle,
-        ...(positionSec !== undefined ? { positionSec } : {}),
-      };
+        positionSec: livePos > 0 ? livePos : fallbackRestorePos,
+      });
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
     } catch {
       // Quota/private-mode failures are non-fatal.
@@ -1528,15 +1562,22 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     persistSnapshotNow();
   }, [state.queue, state.currentIndex, state.repeat, state.shuffle, persistSnapshotNow]);
 
-  // Save playback position every 5s while playing and on pagehide.
+  // Save playback position every 5s while playing, on pagehide, and on tab hide.
   useEffect(() => {
     const onPageHide = () => {
       persistSnapshotNow();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        persistSnapshotNow();
+      }
+    };
     window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     if (!state.playing) {
       return () => {
         window.removeEventListener("pagehide", onPageHide);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
       };
     }
     const id = window.setInterval(() => {
@@ -1545,6 +1586,7 @@ export function PlayerProvider({ children }: PlayerProviderProps) {
     return () => {
       window.clearInterval(id);
       window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [state.playing, persistSnapshotNow]);
 

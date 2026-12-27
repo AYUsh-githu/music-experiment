@@ -226,14 +226,21 @@ export default function MiniPlayer({ onOpenQueue, drawerOpen }: MiniPlayerProps)
               {currentTrack.title}
             </p>
             {isPreview && (
-              <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold lowercase leading-none text-muted">
+              <span className="hidden shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold lowercase leading-none text-muted sm:inline-block">
                 Preview&nbsp;(30s)
               </span>
             )}
           </div>
-          <p className="truncate text-left text-xs text-muted" title={currentTrack.artist}>
-            {currentTrack.artist}
-          </p>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <p className="min-w-0 flex-1 truncate text-left text-xs text-muted" title={currentTrack.artist}>
+              {currentTrack.artist}
+            </p>
+            {isPreview && (
+              <span className="shrink-0 rounded bg-surface-2 px-1 py-0.5 text-[9px] font-semibold leading-none text-muted sm:hidden">
+                30s
+              </span>
+            )}
+          </div>
         </div>
 
         {/* -------- up next: real covers for the next few tracks -------- */}

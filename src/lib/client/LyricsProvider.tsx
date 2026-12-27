@@ -26,6 +26,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { usePlayer } from "@/lib/client/PlayerContext";
 import type { LyricLine } from "@/lib/client/lyricsParser";
 import { getApiUrl } from "@/lib/api";
+import { cleanArtist, cleanTitle, stripYouTubeChannelNoise } from "@/lib/shared/text";
 
 /** Success envelope of GET /api/lyrics — mirrors the route's LyricsResponse. */
 export interface LyricsResponse {
@@ -93,7 +94,10 @@ export function LyricsProvider({ children }: { children: React.ReactNode }) {
       currentTrack.duration > 0
         ? Math.round(currentTrack.duration)
         : 0;
-    const key = lyricKey(currentTrack.title, currentTrack.artist, currentTrack.album, dur);
+    const cleanedTitle = cleanTitle(currentTrack.title) || currentTrack.title;
+    const cleanedArtist =
+      stripYouTubeChannelNoise(cleanArtist(currentTrack.artist)) || currentTrack.artist;
+    const key = lyricKey(cleanedTitle, cleanedArtist, currentTrack.album, dur);
 
     const cached = cache.current.get(key);
     if (cached) {
@@ -113,8 +117,8 @@ export function LyricsProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
 
     const params = new URLSearchParams({
-      title: currentTrack.title,
-      artist: currentTrack.artist,
+      title: cleanedTitle,
+      artist: cleanedArtist,
     });
     if (currentTrack.album) params.set("album", currentTrack.album);
     if (dur > 0) {
